@@ -469,7 +469,7 @@ function renderSidebar() {
   pageIconEl.src = `assets/ui/menu/${cur.icon}`;
   pageTitleEl.textContent = cur.label;
   pageDescEl.textContent = cur.desc;
-  brandVerEl.textContent = `v${state.appVersion || "2.1.3"} · ${state.skinName || "小黑 2D"}`;
+  brandVerEl.textContent = `v${state.appVersion || "2.1.4"} · ${state.skinName || "小黑 2D"}`;
   if (aboutBadgeEl) aboutBadgeEl.hidden = !state.updateInfo?.available;
 }
 
@@ -3930,7 +3930,7 @@ function renderSystemTab() {
 
   const aboutCard = makeCard({
     icon: "💚",
-    title: `关于 VibePaw v${state.appVersion || "2.1.3"}`,
+    title: `关于 VibePaw v${state.appVersion || "2.1.4"}`,
     sub: "你的桌面 2D & 3D 键盘宠伙伴 · 开源协议 GPL-3.0-only",
     body: [
       el("div", { style: { display: "flex", gap: "10px", "flex-wrap": "wrap", "align-items": "center" } }, [

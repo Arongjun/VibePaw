@@ -2,6 +2,22 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [2.1.4] - 2026-12-22
+
+### 中文
+
+- **彻底根治部分电脑出现多个桌宠（多开重复实例）的问题**：
+  - **Windows 升级「内核级会话命名互斥量 + 文件锁」双保险**：启动第一时间通过 `CreateMutexW("Local\\VibePaw.SingleInstance.v1")` + `WaitForSingleObject` 抢占登录会话互斥量（并将提权冲突 `ERROR_ACCESS_DENIED` 严格判为已有实例），彻底堵住不同安装路径、环境变量差异/缺失、管理员提权与锁文件被清理导致的重复拉起；同时修复 `fs2` 在 Windows 返回 `ERROR_LOCK_VIOLATION (33)` 时未能匹配冲突错误码、导致二次点击不唤醒且 `--relaunch` 不等待的缺陷。
+  - **macOS / Unix 收敛唯一锁路径并增加 `(dev, ino)` 校验**：macOS 不再受 `XDG_RUNTIME_DIR` 干扰，访达、LaunchAgent、Spotlight 与终端/IDE 启动全部统一锁至 `$HOME/.vibepaw/vibepaw-instance-v1/instance.lock`（彻底移除含 PID 的兜底目录），并在 `flock` 后核验 `(dev, ino)` 杜绝删文件重建导致的锁分裂。
+  - **二次打开清晰唤醒反馈**：重复的 `--autostart` 自启静默退出不抢焦点；用户再次双击图标时，已在运行的桌宠自动从贴边/隐藏/休眠状态唤回置顶，欢快跳起并弹出「我在这里呀~ VibePaw 已在运行中，不会重复多开」提示气泡。
+
+### English
+
+- **Eliminate Duplicate Desktop Pet Instances Across Windows & macOS:**
+  - **Windows Session-Scoped Kernel Named Mutex + File Lock:** Acquires `Local\VibePaw.SingleInstance.v1` via `CreateMutexW` + `WaitForSingleObject` (treating `ERROR_ACCESS_DENIED` as contended by an elevated primary) to prevent duplicate instances across install folders, missing/differing `LOCALAPPDATA`, UAC elevation boundaries, and deleted lock files. Fixes Windows `fs2` contention detection for `ERROR_LOCK_VIOLATION` (`os error 33`) so handoff and `--relaunch` waiting work reliably.
+  - **macOS / Unix Canonical Lock Directory & `(dev, ino)` Verification:** Ignores `XDG_RUNTIME_DIR` on macOS so Finder, LaunchAgent, Spotlight, and terminal launches always converge on `$HOME/.vibepaw/vibepaw-instance-v1/instance.lock`, removes PID-suffixed fallback paths, and verifies `(dev, ino)` after `flock`.
+  - **Friendly Secondary-Launch Wake Feedback:** Silently ignores duplicate `--autostart` launches; manual re-launches restore and focus the running pet with a cheerful hop and reminder bubble.
+
 ## [2.1.3] - 2026-12-22
 
 ### 中文

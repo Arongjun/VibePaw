@@ -290,7 +290,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "2.1.3",
+  appVersion: "2.1.4",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -4698,7 +4698,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.3"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.4"}）`;
   return null;
 }
 
@@ -6070,7 +6070,7 @@ function buildMenuStateSnapshot() {
   const activeProfile = getSkinProfile(activeKey);
   const activeSkinName = S.activeCustomPet?.name || SKIN().name || "水豚噜噜";
   return {
-    appVersion: S.appVersion || "2.1.3",
+    appVersion: S.appVersion || "2.1.4",
     skin: SKIN().id,
     skinName: activeSkinName,
     buddyName: activeProfile.buddyName,
@@ -6347,7 +6347,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "2.1.3"}`;
+    verEl.textContent = `v${S.appVersion || "2.1.4"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -7772,6 +7772,25 @@ async function start() {
     listen("pet-fullscreen-hidden", (e) => {
       setFullscreenHidden(!!e?.payload);
     }).catch(() => {});
+    listen("single-instance", (e) => {
+      const args = Array.isArray(e?.payload) ? e.payload : [];
+      if (args.includes("--autostart") || args.includes("--updated")) return;
+      if (S.manualSleep || S.sleep > 0.72) {
+        S.manualSleep = false;
+        S.sleep = 0;
+        S.sleepRaw = 0;
+      }
+      if (S.peekSide) {
+        recenter();
+      }
+      S.hop = Math.max(S.hop || 0, 0.85);
+      S.bobV = Math.min(S.bobV || 0, -28);
+      spawnStars(BASE_W * 0.5, BASE_H * 0.36, 7);
+      spawnHearts(2);
+      showPetBubble({ title: "我在这里呀~", text: "VibePaw 已在运行中，不会重复多开", ttlMs: 2400 });
+      updateMenuState();
+      wakeFrame(true);
+    }).catch(() => {});
     listen("companion-sfx", (e) => {
       const kind = e?.payload?.kind;
       if (kind && S.sfxEnabled && !S.quietMode && !S.fullscreenHidden && !S.passwordShield && !S.privacy) {
@@ -7830,7 +7849,7 @@ async function start() {
     if (!isObsMode && !S.autostartSilent && S.entranceMode !== "off" && SKIN().id !== "xiaohei2d") {
       setTimeout(() => triggerUniversalPetAction("entrance"), 160);
     }
-    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.3"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.4"; updateMenuState(); }).catch(() => {});
     initPresence();
     invoke("get_agent_api_status")
       .then((st) => {

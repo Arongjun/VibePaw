@@ -339,10 +339,18 @@ fn handle_single_instance_request(app: &tauri::AppHandle, args: Vec<String>) {
             hard_quit(&callback_app);
             return;
         }
+        // 重复的开机自启项静默忽略，不抢前台焦点也不打扰用户
+        if autostart::is_autostart_launch(&args) {
+            return;
+        }
+        if MAIN_HIDDEN_BY_FULLSCREEN.load(Ordering::Acquire) {
+            apply_main_fullscreen_hidden(&callback_app, false);
+        }
         if let Some(win) = callback_app.get_webview_window("main") {
             let _ = win.unminimize();
             let _ = win.show();
             let _ = win.set_focus();
+            companion::raise_pet_siblings_on_main(&callback_app);
         }
         if args.iter().any(|arg| arg == "--updated") {
             // A second launch from an installer is a handoff, not a second UI.
@@ -350,7 +358,7 @@ fn handle_single_instance_request(app: &tauri::AppHandle, args: Vec<String>) {
             // state even when the installer did not preserve the old window.
             updater::open_updater_window_detached(callback_app.clone(), false);
         }
-        let _ = callback_app.emit("single-instance", &args);
+        let _ = callback_app.emit_to("main", "single-instance", &args);
     });
 }
 

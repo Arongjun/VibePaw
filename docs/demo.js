@@ -1984,7 +1984,7 @@ function renderInlineReportPoster() {
     skin: skinObj,
     petCanvas: petImg,
     themeName: S.customTheme?.name || "",
-    appVersion: "2.1.3",
+    appVersion: "2.1.4",
     posterTheme: posterThemeMode,
   });
   lastReportFilename = `VibePaw-Report-${snap.date}.png`;
