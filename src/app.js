@@ -290,7 +290,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "2.1.0",
+  appVersion: "2.1.1",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -427,14 +427,15 @@ function fit() {
   }
   canvas.style.width = w + "px";
   canvas.style.height = h + "px";
-  const layout = computeStageLayout(w, h);
+  const layout = computeStageLayout(w, h, T ? S.uiScaleTarget : null);
   S.uiScale = layout.scale;
   S.offX = Math.round(layout.offX);
   S.offY = Math.round(layout.offY);
   S.stageW = Math.round(layout.stageW);
   S.stageH = Math.round(layout.stageH);
-  document.body.classList.toggle("compact-hud", w <= 300);
-  document.body.classList.toggle("mini-hud", w <= 236);
+  const effectiveW = Math.min(w, S.stageW || w);
+  document.body.classList.toggle("compact-hud", effectiveW <= 300);
+  document.body.classList.toggle("mini-hud", effectiveW <= 236);
   applyStage3dRect();
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.translate(S.offX, S.offY);
@@ -4672,7 +4673,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.0"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.1"}）`;
   return null;
 }
 
@@ -5942,15 +5943,25 @@ async function applyScale(v, { persist = true } = {}) {
     return;
   }
   S.uiScaleTarget = next;
-  const prevSize = windowSizeForScale(prev);
-  const nextSize = windowSizeForScale(next);
+  const prevW = window.innerWidth || windowSizeForScale(prev).width;
+  const prevH = window.innerHeight || windowSizeForScale(prev).height;
   await invoke("resize_window", { scale: next, persist: !!persist });
-  // 以脚底中点为锚缩放：宠物原地变大变小，不会往右下角长出屏幕
+  // Windows 10/11 最小窗口宽度（~136–224px）可能导致 set_size 被系统夹紧且不触发 resize 事件；
+  // 主动重算一次舞台布局，确保 20%–40% 缩放立即可见且命中区域同步居中。
+  fit();
+  syncHitShape();
+  // 以脚底中点为锚缩放：按实际变化后的窗口宽高补偿，宠物原地变大变小，不会往右下角漂移
   if (S.winPos) {
-    await invoke("move_window", {
-      x: S.winPos.x + (prevSize.width - nextSize.width) / 2,
-      y: S.winPos.y + (prevSize.height - nextSize.height),
-    }).catch(() => {});
+    const curW = window.innerWidth || windowSizeForScale(next).width;
+    const curH = window.innerHeight || windowSizeForScale(next).height;
+    const dx = (prevW - curW) / 2;
+    const dy = prevH - curH;
+    if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) {
+      await invoke("move_window", {
+        x: S.winPos.x + dx,
+        y: S.winPos.y + dy,
+      }).catch(() => {});
+    }
   }
   if (persist) {
     try { BOOT_STORAGE?.setItem?.("vibepaw.scale", String(next)); } catch {}
@@ -6034,7 +6045,7 @@ function buildMenuStateSnapshot() {
   const activeProfile = getSkinProfile(activeKey);
   const activeSkinName = S.activeCustomPet?.name || SKIN().name || "水豚噜噜";
   return {
-    appVersion: S.appVersion || "2.1.0",
+    appVersion: S.appVersion || "2.1.1",
     skin: SKIN().id,
     skinName: activeSkinName,
     buddyName: activeProfile.buddyName,
@@ -6311,7 +6322,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "2.1.0"}`;
+    verEl.textContent = `v${S.appVersion || "2.1.1"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -7718,6 +7729,7 @@ async function start() {
   S.uiScaleTarget = targetScale;
   if (T) {
     await invoke("resize_window", { scale: targetScale, persist: persistedScale != null });
+    fit();
     await recenter();
     setTimeout(() => invoke("sync_geometry"), 260);
   }
@@ -7797,7 +7809,7 @@ async function start() {
     if (!isObsMode && !S.autostartSilent && S.entranceMode !== "off" && SKIN().id !== "xiaohei2d") {
       setTimeout(() => triggerUniversalPetAction("entrance"), 160);
     }
-    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.0"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.1"; updateMenuState(); }).catch(() => {});
     initPresence();
     invoke("get_agent_api_status")
       .then((st) => {

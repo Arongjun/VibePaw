@@ -1,6 +1,6 @@
 [package]
 name = "vibepaw"
-version = "2.1.0"
+version = "2.1.1"
 description = "VibePaw — Lightweight 3D Desktop Keyboard & Mouse Pet, Animated Cursor Studio & AI Coding Companion"
 authors = ["Arong"]
 license = "GPL-3.0"

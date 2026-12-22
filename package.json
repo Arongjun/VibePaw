@@ -1,7 +1,7 @@
 {
   "name": "vibepaw",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.1.1",
   "license": "GPL-3.0",
   "type": "module",
   "description": "VibePaw — Lightweight 3D Desktop Keyboard & Mouse Pet, 17-State Animated Cursor Studio & Pure-Local AI Coding Companion (macOS / Windows)",
@@ -41,6 +41,6 @@
     "@tauri-apps/cli": "2.13.0"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.1.0"
+    "@tauri-apps/api": "^2.1.1"
   }
 }

@@ -2,6 +2,20 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [2.1.1] - 2026-12-22
+
+### 中文
+
+- **彻底解锁 Windows 角色缩放下限（突破系统 40% 最小窗口宽度限制，实测支持 20%–200%）**：当 Windows 10/11 / WebView2 将透明主窗口宽度夹紧在系统最小宽度（约 224px / 40%）时，渲染舞台与底层物理/逻辑像素命中测试现按用户目标缩放 `min(fitScale, targetScale)` 居中缩放，外围透明留白保持 100% 鼠标穿透，支持在 Windows 上丝滑缩至 20% 迷你尺寸且点击/拖拽精准对齐。
+- **鼠标指针美化工坊全面升级为大设置中心同款毛玻璃无边框视觉**：移除旧版白条系统标题栏与暖黄边框，改为无边框圆角悬浮毛玻璃窗口；与大设置中心实时共享壁纸、明暗主题、卡片透明度与模糊度，新增顶部悬浮标题胶囊、`‹ ›` 快捷换壁纸、`👁 赏图` 与自定义窗控按钮，同步重绘 17 态预览卡片、尺寸调节栏与桌面拖尾设置区。
+- **包含 v2.1.0 全部新特性**：按具体模型精准折算美元（`$` / `≈ ¥`）账单与实测模型速率（`avg / peak tok/s`）、免 API Key 本机 Agent 模型指纹检测实验室（Antigravity 反重力 `agy` / Codex / Grok / Claude Code / Gemini CLI + 离线粘贴分析 + 自定义中转测速）、窗台花园（Window Gardener）与软件图标烟花秀（Icon Fireworks）。
+
+### English
+
+- **Unlock True 20%–200% Pet Scaling on Windows (Past the ~40% Win32 Window Width Floor):** When Windows 10/11 or WebView2 clamps the main transparent HWND width to the system minimum (~224px / 40%), both the canvas/3D stage layout (`computeStageLayout`) and Rust physical/logical hit-testing (`hit.rs`) now honor `min(fitScale, targetScale)` centered at the bottom while keeping outer margins 100% click-through.
+- **Settings-Center Glassmorphic Redesign for Cursor Studio:** Replaces the legacy native OS titlebar and warm-cream layout in Cursor Studio with a frameless rounded glass window synced in real time with Settings Center's wallpaper, light/dark theme, card opacity/blur, quick wallpaper switcher, Admire mode (`👁`), and unified emerald pill controls across the hero preview, desktop trail settings, and 17-state grid.
+- **Includes all v2.1.0 highlights:** Per-model USD cost (`$` / `≈ ¥`) & measured model speed (`avg / peak tok/s`), Zero-API-Key Local Agent Model Fingerprint Lab (Antigravity `agy`, Codex, Grok, Claude Code, Gemini CLI + offline paste analysis + custom relay SSE probe), Window Gardener, and App Icon Fireworks.
+
 ## [2.1.0] - 2026-12-22
 
 ### 中文

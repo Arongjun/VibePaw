@@ -86,12 +86,17 @@ export function windowSizeForScale(scale) {
 
 /**
  * 将窗口视口拆分为：底部居中锚定的 560:520 宠物舞台 + 顶部透明 HUD 留白。
- * 当视口本身就是 560:520（如 OBS 浏览器源或普通 1:1 预览）时 offY === 0，完全向后兼容。
+ * 当视口本身就是 560:520（如 OBS 浏览器源或普通 1:1 预览）时 offY === 0，完全向后兼容；
+ * 当传入 `requestedScale` 时（例如 Windows 最小窗口宽度限制把 HWND 夹在 ~224px 时），
+ * 舞台仍按 `min(fitScale, requestedScale)` 精确缩小至 20% 并底部居中，外围透明区域保持鼠标穿透。
  */
-export function computeStageLayout(viewportW, viewportH) {
+export function computeStageLayout(viewportW, viewportH, requestedScale = null) {
   const w = Math.max(1, Number(viewportW) || BASE_W);
   const h = Math.max(1, Number(viewportH) || BASE_H);
-  const scale = Math.max(0.2, Math.min(w / BASE_W, h / BASE_H));
+  const fitScale = Math.min(w / BASE_W, h / BASE_H);
+  const req = Number(requestedScale);
+  const capped = Number.isFinite(req) && req > 0 ? Math.min(fitScale, clampScale(req)) : fitScale;
+  const scale = Math.max(MIN_SCALE, capped);
   const stageW = BASE_W * scale;
   const stageH = BASE_H * scale;
   const offX = (w - stageW) / 2;

@@ -38,6 +38,8 @@ pub struct Geo {
     pub phys_h: f64,
     /// 屏幕缩放
     pub scale: f64,
+    /// 用户请求的舞台缩放（用于 Windows 最小窗口宽度高于 560*scale 时仍保持精准居中命中）
+    pub target_scale: f64,
     pub ready: bool,
 }
 
@@ -83,6 +85,14 @@ static BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
 static LAST_RENDERER_HEARTBEAT_MS: AtomicU64 = AtomicU64::new(0);
 const RENDERER_HEARTBEAT_STALE_MS: u64 = 3_000;
 
+/// 记录用户请求的舞台缩放比例，确保 Windows 最小窗口宽度夹紧时命中区仍与前端缩小后的宠物完全对齐
+pub fn set_target_scale(scale: f64) {
+    let clamped = scale.clamp(MIN_SCALE, MAX_SCALE);
+    if let Ok(mut g) = GEO.lock() {
+        g.target_scale = clamped;
+    }
+}
+
 /// 从主线程刷新缓存的窗口几何
 pub fn refresh(app: &tauri::AppHandle) {
     let Some(win) = app.get_webview_window("main") else {
@@ -120,7 +130,12 @@ fn logical_to_local(g: Geo, sx: f64, sy: f64) -> Option<(f64, f64)> {
     } else {
         g.w * (BASE_H / BASE_W)
     };
-    let ui = (g.w / BASE_W).min(h / BASE_H);
+    let fit_ui = (g.w / BASE_W).min(h / BASE_H);
+    let ui = if g.target_scale >= MIN_SCALE {
+        fit_ui.min(g.target_scale).max(MIN_SCALE)
+    } else {
+        fit_ui
+    };
     if ui <= 0.0 {
         return None;
     }
@@ -134,7 +149,13 @@ fn physical_to_local(g: Geo, px: f64, py: f64) -> Option<(f64, f64)> {
     if !g.ready || g.phys_w <= 1.0 || g.phys_h <= 1.0 {
         return None;
     }
-    let ui = (g.phys_w / BASE_W).min(g.phys_h / BASE_H);
+    let fit_ui = (g.phys_w / BASE_W).min(g.phys_h / BASE_H);
+    let ui = if g.target_scale >= MIN_SCALE && g.scale > 0.0 {
+        let target_phys = g.target_scale * g.scale;
+        fit_ui.min(target_phys).max(MIN_SCALE * g.scale)
+    } else {
+        fit_ui
+    };
     if ui <= 0.0 {
         return None;
     }
@@ -424,6 +445,7 @@ mod tests {
             phys_w,
             phys_h,
             scale,
+            target_scale: 0.0,
             ready: true,
         };
         let center_px = -600.0 + phys_w * 0.5;
@@ -450,6 +472,7 @@ mod tests {
             phys_w: w * scale,
             phys_h: h * scale,
             scale,
+            target_scale: 0.0,
             ready: true,
         };
 
@@ -473,5 +496,43 @@ mod tests {
         .expect("physical stage hit");
         assert!((plx - BASE_W * 0.5).abs() < 1e-6);
         assert!((ply - BASE_H * 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn windows_clamped_min_window_width_still_maps_20_percent_pet_hits_accurately() {
+        // Simulate Windows clamping HWND width to 224 logical px (40%) while user asked for 20% (112x104)
+        let dpi = 1.5;
+        let win_w = 224.0;
+        let win_h = 220.0; // 104 + 116 HUD headroom
+        let g = Geo {
+            x: 300.0,
+            y: 400.0,
+            w: win_w,
+            h: win_h,
+            phys_x: 300.0 * dpi,
+            phys_y: 400.0 * dpi,
+            phys_w: win_w * dpi,
+            phys_h: win_h * dpi,
+            scale: dpi,
+            target_scale: 0.2,
+            ready: true,
+        };
+        // Center of 20% stage sits horizontally centered (x=300+112) and at bottom (y=400+116+52)
+        let (lx, ly) = logical_to_local(g, 300.0 + 112.0, 400.0 + 116.0 + 52.0).unwrap();
+        assert!((lx - BASE_W * 0.5).abs() < 1e-6);
+        assert!((ly - BASE_H * 0.5).abs() < 1e-6);
+
+        let (plx, ply) = physical_to_local(
+            g,
+            (300.0 + 112.0) * dpi,
+            (400.0 + 116.0 + 52.0) * dpi,
+        )
+        .unwrap();
+        assert!((plx - BASE_W * 0.5).abs() < 1e-6);
+        assert!((ply - BASE_H * 0.5).abs() < 1e-6);
+
+        // Transparent side margin (x=300+10, outside 56..168) maps to negative X -> click-through!
+        let (margin_x, _) = logical_to_local(g, 300.0 + 10.0, 400.0 + 116.0 + 52.0).unwrap();
+        assert!(margin_x < 0.0);
     }
 }

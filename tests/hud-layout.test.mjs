@@ -385,3 +385,17 @@ test("reminders stay a full gap above the rendered pet top", () => {
   assert.ok(stacked.bubbleTop + 36 <= safe - BUBBLE_TAIL_GAP + 0.6);
   assert.ok(stacked.aiBarTop + 28 <= stacked.bubbleTop);
 });
+
+test("computeStageLayout honors requestedScale below 40% even when Windows clamps viewport width to 224px", () => {
+  const stage20 = computeStageLayout(224, 220, 0.2);
+  assert.equal(stage20.scale, 0.2);
+  assert.equal(stage20.stageW, 112);
+  assert.equal(stage20.stageH, 104);
+  assert.equal(stage20.offX, 56);
+  assert.equal(stage20.offY, 116);
+
+  const stage30 = computeStageLayout(224, 272, 0.3);
+  assert.equal(stage30.scale, 0.3);
+  assert.equal(stage30.stageW, 168);
+  assert.equal(stage30.offX, 28);
+});

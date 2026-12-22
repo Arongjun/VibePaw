@@ -847,3 +847,129 @@ if (invoke) {
 
 // Desktop cursor trail settings (independent of the pack apply/restore controls).
 void mountCursorTrailControls(document.getElementById("cursor-trail-settings"), invoke);
+
+/* ── 与大设置中心共享壁纸、明暗主题、毛玻璃质感与无边框窗控 ─────── */
+(() => {
+  const csApp = document.getElementById("cs-app");
+  if (!csApp) return;
+
+  const UI_PREFS_KEY = "vibepaw.settingsCenter.ui.v1";
+  const CUSTOM_WP_KEY = "vibepaw.settingsCenter.customWp.v1";
+  const WALLPAPERS = [
+    { id: "grass_cat", name: "深绿草丛黑猫", src: "assets/ui/wallpapers/grass_cat.jpg" },
+    { id: "firefly_forest", name: "夏夜萤火虫林", src: "assets/ui/wallpapers/firefly_forest.jpg" },
+    { id: "beach_cat", name: "海浪沙滩小猫", src: "assets/ui/wallpapers/beach_cat.jpg" },
+    { id: "lake_fishing", name: "青山湖畔钓鱼", src: "assets/ui/wallpapers/lake_fishing.jpg" },
+    { id: "rain_umbrella", name: "雨中打伞倒影", src: "assets/ui/wallpapers/rain_umbrella.jpg" },
+    { id: "moon_tower", name: "明月古楼御风", src: "assets/ui/wallpapers/moon_tower.jpg" },
+    { id: "warm_paper", name: "暖纸竹韵", gradient: "warm_paper" },
+    { id: "emerald_mist", name: "青山薄雾", gradient: "emerald_mist" },
+  ];
+  const DEFAULT_UI_PREFS = {
+    theme: "light",
+    preset: "frosted",
+    cardAlpha: 86,
+    cardBlur: 14,
+    wpBright: 100,
+    wallpaperId: "grass_cat",
+  };
+
+  const wpLayerEl = document.getElementById("cs-wallpaper-layer");
+  const wpImgEl = document.getElementById("cs-wp-img");
+  const wpNameEl = document.getElementById("cs-wp-name");
+  const admireBtn = document.getElementById("cs-admire-btn");
+  const darkMedia = typeof window.matchMedia === "function" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let admireMode = false;
+
+  function loadPrefs() {
+    try {
+      const raw = localStorage.getItem(UI_PREFS_KEY);
+      if (raw) return { ...DEFAULT_UI_PREFS, ...JSON.parse(raw) };
+    } catch {}
+    return { ...DEFAULT_UI_PREFS };
+  }
+
+  function loadCustomWp() {
+    try {
+      const raw = localStorage.getItem(CUSTOM_WP_KEY);
+      if (raw && raw.startsWith("data:image/")) return raw;
+    } catch {}
+    return "";
+  }
+
+  function applyStudioTheme() {
+    const prefs = loadPrefs();
+    const customWp = loadCustomWp();
+    const isDark = prefs.theme === "dark" || (prefs.theme === "system" && !!darkMedia?.matches);
+    csApp.dataset.theme = isDark ? "dark" : "light";
+
+    const alpha = Math.max(0.28, Math.min(1, (Number(prefs.cardAlpha) || 86) / 100));
+    const blur = Math.max(0, Math.min(24, Number(prefs.cardBlur ?? 14)));
+    const bright = Math.max(0.45, Math.min(1.25, (Number(prefs.wpBright) || 100) / 100));
+    csApp.style?.setProperty?.("--cs-card-alpha", String(alpha));
+    csApp.style?.setProperty?.("--cs-card-blur", `${blur}px`);
+    csApp.style?.setProperty?.("--cs-wp-bright", String(bright));
+
+    if (wpLayerEl && wpImgEl) {
+      if (prefs.wallpaperId === "custom" && customWp) {
+        delete wpLayerEl.dataset.gradient;
+        wpImgEl.hidden = false;
+        if (wpImgEl.src !== customWp) wpImgEl.src = customWp;
+        if (wpNameEl) wpNameEl.textContent = "自定义壁纸";
+      } else {
+        const wp = WALLPAPERS.find((w) => w.id === prefs.wallpaperId) || WALLPAPERS[0];
+        if (wp.gradient) {
+          wpLayerEl.dataset.gradient = wp.gradient;
+          wpImgEl.hidden = true;
+          wpImgEl.removeAttribute?.("src");
+        } else {
+          delete wpLayerEl.dataset.gradient;
+          wpImgEl.hidden = false;
+          if (!String(wpImgEl.src || "").endsWith(wp.src)) wpImgEl.src = wp.src;
+        }
+        if (wpNameEl) wpNameEl.textContent = wp.name;
+      }
+    }
+  }
+
+  function cycleStudioWallpaper(dir) {
+    const prefs = loadPrefs();
+    const customWp = loadCustomWp();
+    const ids = WALLPAPERS.map((w) => w.id);
+    if (customWp) ids.push("custom");
+    const curIdx = Math.max(0, ids.indexOf(prefs.wallpaperId));
+    prefs.wallpaperId = ids[(curIdx + dir + ids.length) % ids.length];
+    try {
+      localStorage.setItem(UI_PREFS_KEY, JSON.stringify(prefs));
+    } catch {}
+    applyStudioTheme();
+  }
+
+  const curWin = () => window.__TAURI__?.window?.getCurrentWindow?.() || null;
+  document.getElementById("cs-wp-prev")?.addEventListener("click", () => cycleStudioWallpaper(-1));
+  document.getElementById("cs-wp-next")?.addEventListener("click", () => cycleStudioWallpaper(1));
+  admireBtn?.addEventListener("click", () => {
+    admireMode = !admireMode;
+    csApp.classList.toggle("is-admire", admireMode);
+    admireBtn.classList.toggle("active", admireMode);
+    admireBtn.setAttribute("aria-pressed", String(admireMode));
+    admireBtn.textContent = admireMode ? "👁 退出赏图" : "👁 赏图";
+  });
+  document.getElementById("cs-win-min")?.addEventListener("click", () => {
+    curWin()?.minimize?.().catch(() => {});
+  });
+  document.getElementById("cs-win-max")?.addEventListener("click", () => {
+    curWin()?.toggleMaximize?.().catch(() => {});
+  });
+  document.getElementById("cs-win-close")?.addEventListener("click", () => {
+    curWin()?.close?.().catch(() => {});
+  });
+  window.addEventListener?.("keydown", (e) => {
+    if (e.key === "Escape" && admireMode) admireBtn?.click();
+  });
+  window.addEventListener?.("storage", (e) => {
+    if (!e?.key || e.key === UI_PREFS_KEY || e.key === CUSTOM_WP_KEY) applyStudioTheme();
+  });
+  darkMedia?.addEventListener?.("change", applyStudioTheme);
+  applyStudioTheme();
+})();

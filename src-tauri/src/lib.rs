@@ -275,6 +275,11 @@ fn recommended_scale_for_monitor(w: f64, h: f64) -> f64 {
 }
 
 fn ui_scale_pref_path() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)?;
+    #[cfg(not(target_os = "windows"))]
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(std::path::PathBuf::from)?;
@@ -2480,13 +2485,16 @@ fn set_ignore_cursor(app: tauri::AppHandle, ignore: bool) -> Result<(), String> 
 #[tauri::command]
 fn resize_window(window: tauri::Window, scale: f64, persist: Option<bool>) -> Result<(), String> {
     let clamped = scale.clamp(hit::MIN_SCALE, hit::MAX_SCALE);
+    hit::set_target_scale(clamped);
     if persist.unwrap_or(false) {
         save_ui_scale(clamped);
     }
     let (w, h) = hit::window_size_for_scale(clamped);
-    window
+    let res = window
         .set_size(tauri::LogicalSize::new(w, h))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string());
+    hit::refresh(window.app_handle());
+    res
 }
 
 #[tauri::command]
@@ -3232,6 +3240,7 @@ pub fn run() {
                     let ah = area.size.height as f64 / f;
                     let s = load_saved_ui_scale()
                         .unwrap_or_else(|| recommended_scale_for_monitor(aw, ah));
+                    hit::set_target_scale(s);
                     let (w, h) = hit::window_size_for_scale(s);
                     let _ = win.set_size(tauri::LogicalSize::new(w, h));
                     let _ = win.set_position(tauri::LogicalPosition::new(
