@@ -279,7 +279,8 @@ pub(super) fn worker(app: AppHandle, state: Arc<SnowState>, gen: u64) {
             previous = host.clone();
             let sample = host.as_ref().map(sample_platform);
             let shape = host.as_ref().zip(sample.as_ref()).map(|(h, s)| {
-                SnowSurfacesEvent::from_sample(Some(h), s, 0, false, false)
+                let blocked = snow_suppressed(&cfg, Some(h), s);
+                SnowSurfacesEvent::from_sample(Some(h), s, blocked, 0, false, false)
             });
             let key = shape.as_ref().zip(sample.as_ref()).zip(host.as_ref())
                 .and_then(|((g, s), h)| serde_json::to_vec(&(g, s.battery_saver, s.reduced_motion,
@@ -291,10 +292,11 @@ pub(super) fn worker(app: AppHandle, state: Arc<SnowState>, gen: u64) {
                 last_sent = Some(Instant::now());
                 let frame = host.zip(sample).zip(shape).map(|((host, s), mut snapshot)| {
                     snapshot.ts_ms = geometry_ms();
+                    let blocked = snapshot.fullscreen_active;
                     Frame {
                         host, snapshot, at: Instant::now(),
                         env: MirrorEnv {
-                            platform: platform_name(), fullscreen_active: s.fullscreen, battery_saver_active: s.battery_saver,
+                            platform: platform_name(), fullscreen_active: blocked, battery_saver_active: s.battery_saver,
                             reduced_motion: s.reduced_motion, capture_blocked: false,
                         },
                     }

@@ -296,6 +296,8 @@ export class WindowGardenerEngine {
         const band = this.getLedgeBand(picked);
         this.cat.x = band.x0 + band.width * 0.5;
         this.cat.y = band.y;
+        this.cat.job = null;
+        this.cat.goHomeAt = 0;
         this._enterState("idle");
       } else if (
         prevId === picked.id &&
@@ -304,12 +306,38 @@ export class WindowGardenerEngine {
         !this.cat.falling &&
         !this.cat.climbPhase
       ) {
-        // 窗口被用户拖动时，猫顺着相对位置紧紧贴着一起移动
+        // 窗口被用户拖动或缩放时，猫与当前任务的 targetX 同步平移并严格锁在最新窗台内
         const dx = picked.x - oldWin.x;
         const dy = picked.y - oldWin.y;
+        const resized = Math.abs(picked.w - oldWin.w) > 2;
         const band = this.getLedgeBand(picked);
         this.cat.x = clamp(this.cat.x + dx, band.catMinX, band.catMaxX);
         this.cat.y = band.y;
+        if (this.cat.job) {
+          if (
+            (this.cat.job.type === "water" || this.cat.job.type === "tend") &&
+            (resized || this.cat.job.plantIdx >= g.plants.length)
+          ) {
+            if (this.cat.job.plantIdx >= g.plants.length) {
+              this.cat.job = null;
+              this.cat.pourFront = false;
+              this._enterState("idle");
+            } else {
+              const px = this.plantWorldX(g, this.cat.job.plantIdx);
+              this.cat.job.targetX = clamp(px, band.catMinX, band.catMaxX);
+            }
+          } else if (Number.isFinite(this.cat.job.targetX)) {
+            this.cat.job.targetX = clamp(this.cat.job.targetX + dx, band.catMinX, band.catMaxX);
+          }
+        }
+        if (dx !== 0 || dy !== 0) {
+          for (const b of this.butterflies) {
+            b.hx += dx;
+            b.hy += dy;
+            b.px += dx;
+            b.py += dy;
+          }
+        }
       } else if (
         prevId !== picked.id &&
         !this.cat.dragging &&
@@ -320,6 +348,7 @@ export class WindowGardenerEngine {
         this.cat.x = clamp(this.cat.x, band.catMinX, band.catMaxX);
         this.cat.y = band.y;
         this.cat.job = null;
+        this.cat.goHomeAt = 0;
         this._enterState("climb");
       }
     } else {
@@ -327,11 +356,12 @@ export class WindowGardenerEngine {
       this.targetWin = null;
       this.targetId = null;
       if (!this.cat.dragging && !this.cat.falling && !this.cat.climbPhase) {
-        const floorY = this.getFloorY();
-        this.cat.y = floorY;
-        const trayX = clamp(this.screenW - 220, 80, this.screenW - 90);
+        const band = this.getLedgeBand(null);
+        this.cat.y = band.y;
+        const trayX = clamp(this.screenW - 220, band.catMinX, band.catMaxX);
         if (prevId !== null) {
           this.cat.x = clamp(this.cat.x, 60, this.screenW - 60);
+          this.cat.goHomeAt = 0;
           this.cat.job = { type: "patrol", targetX: trayX };
           this._enterState("crawl");
         }
@@ -433,6 +463,8 @@ export class WindowGardenerEngine {
         const band = this.getLedgeBand(win);
         this.cat.x = clamp(this.cat.x, band.catMinX, band.catMaxX);
         this.cat.y = band.y;
+        this.cat.job = null;
+        this.cat.goHomeAt = 0;
       }
       return true;
     }
@@ -444,8 +476,36 @@ export class WindowGardenerEngine {
     if (w.y < this.workAreaTop + MIN_WINDOW_LEDGE_HEADROOM) return true;
     const workW = Math.max(200, this.screenW - Math.max(0, this.leftReserved) - Math.max(0, this.rightReserved));
     const workH = Math.max(120, this.screenH - this.workAreaTop - Math.max(0, this.bottomReserved));
-    if (w.w >= workW * 0.94 && w.h >= workH * 0.90) return true;
+    if (w.w >= workW * 0.92 && w.h >= workH * 0.88) return true;
     return false;
+  }
+
+  _isFloorStripOccluded() {
+    const floorY = this.getFloorY();
+    const x0 = Math.max(40, this.screenW - 340);
+    const x1 = Math.max(x0 + 160, this.screenW - 96);
+    const probeY = floorY - 14;
+    for (const w of this.windows) {
+      if (!w || !(w.w > 0) || !(w.h > 0)) continue;
+      if (probeY >= w.y && probeY <= w.y + w.h && w.x < x1 && w.x + w.w > x0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isFloorSuppressed() {
+    return (
+      !this.targetWin &&
+      !this.cat.dragging &&
+      !this.cat.falling &&
+      !this.cat.climbPhase &&
+      this._isFloorStripOccluded()
+    );
+  }
+
+  isRenderSuppressed() {
+    return this.fullscreenActive || this.isFloorSuppressed();
   }
 
   _isLedgeOccluded(w) {
@@ -538,25 +598,35 @@ export class WindowGardenerEngine {
         zOrder: 9999,
       };
     }
-    // 避开窗口圆角与角落边缘，严格生长在窗口顶沿之上，绝不下沉遮挡标题栏与最小化/最大化/关闭按钮
-    const leftPad = Math.max(24, (win.cornerRadius || 10) + 14);
-    const rightPad = Math.max(24, (win.cornerRadius || 10) + 14);
-    const x0 = win.x + leftPad;
-    const x1 = Math.max(x0 + 80, win.x + win.w - rightPad);
+    // 避开窗口圆角与角落边缘，严格生长在窗口可见顶沿之内（窄窗/贴边窗绝不越出窗口外）
+    const visLeft = Math.max(0, win.x);
+    const visRight = Math.min(this.screenW, win.x + win.w);
+    const visW = Math.max(0, visRight - visLeft);
+    const rawPad = Math.max(18, (win.cornerRadius || 10) + 12);
+    const pad = Math.min(rawPad, Math.max(6, visW * 0.14));
+    const x0 = visLeft + pad;
+    const x1 = Math.max(x0, visRight - pad);
+    const width = x1 - x0;
     const topY = win.y;
-    const plantLeft = x0 + 18;
-    const plantRight = Math.max(plantLeft + 60, x1 - 18);
+    const plantPad = Math.min(18, width * 0.16);
+    const plantLeft = x0 + plantPad;
+    const plantRight = Math.max(plantLeft, x1 - plantPad);
+    // 确保小猫整只身躯（含宽帽檐）稳稳留在小窗口顶沿之内
+    const halfCatMargin = Math.max(20, this.getCatVisualWidth() * 0.42);
+    const catPad = Math.min(halfCatMargin, width * 0.48);
+    const catMinX = x0 + catPad;
+    const catMaxX = Math.max(catMinX, x1 - catPad);
     return {
       isWindow: true,
       win,
       x0,
       x1,
       y: topY,
-      width: x1 - x0,
+      width,
       plantX0: plantLeft,
-      plantBandW: plantRight - plantLeft,
-      catMinX: x0 + 20,
-      catMaxX: x1 - 20,
+      plantBandW: Math.max(1, plantRight - plantLeft),
+      catMinX,
+      catMaxX,
       zOrder: win.zOrder ?? 0,
     };
   }
@@ -900,7 +970,7 @@ export class WindowGardenerEngine {
   }
 
   hitTestCat(px, py, pad = 6) {
-    if (this.fullscreenActive) return false;
+    if (this.isRenderSuppressed()) return false;
     const b = this.getCatBox();
     let maxBottom = b.y + b.h + pad;
     if (!this.cat.dragging && !this.cat.falling && !this.cat.climbPhase) {
@@ -911,7 +981,7 @@ export class WindowGardenerEngine {
   }
 
   hitTestGarden(px, py) {
-    if (this.fullscreenActive) return null;
+    if (this.isRenderSuppressed()) return null;
     const band = this.getLedgeBand();
     const g = this.getActiveGarden();
     if (!g) return null;
@@ -953,7 +1023,7 @@ export class WindowGardenerEngine {
   // —— 主模拟步进 ——
   step(dtRaw) {
     const dt = clamp(Number(dtRaw) || 0, 0, 0.06);
-    if (dt <= 0 || this.fullscreenActive) return;
+    if (dt <= 0 || this.isRenderSuppressed()) return;
     this.t += dt;
     this.swayT += dt;
 
@@ -1279,18 +1349,39 @@ export class WindowGardenerEngine {
       const win = this.targetWin;
       const distLeft = Math.abs(c.x - win.x);
       const distRight = Math.abs(c.x - (win.x + win.w));
-      const side = distLeft <= distRight ? -1 : 1;
-      const wallX = side < 0 ? win.x - 6 : win.x + win.w + 6;
-      if (wallX >= 18 && wallX <= this.screenW - 18) {
+      const primarySide = distLeft <= distRight ? -1 : 1;
+      const sides = [primarySide, -primarySide];
+      let chosen = null;
+      for (const side of sides) {
+        const wallX = side < 0 ? win.x - 6 : win.x + win.w + 6;
+        if (wallX >= 18 && wallX <= this.screenW - 18) {
+          chosen = { side, wallX };
+          break;
+        }
+      }
+      if (chosen) {
         c.climbPhase = "walk";
         c.climbWinId = win.id;
-        c.climbSide = side;
-        c.climbWallX = wallX;
+        c.climbSide = chosen.side;
+        c.climbWallX = chosen.wallX;
         c.climbBottomY = this.getFloorY();
         c.climbTopY = this.getLedgeBand(win).y;
         this._enterState("crawl");
         return;
       }
+      // 若窗口两侧都紧贴屏边无法走外侧爬墙，直接稳稳回到窗台
+      c.x = clamp(c.x, band.catMinX, band.catMaxX);
+      c.y = band.y;
+      c.job = null;
+      this._enterState("climb");
+      return;
+    }
+
+    // 硬性窗台边界不变量：只要猫在窗台上（非拖拽/下落/爬墙/桌面暂留等待爬回），绝不越出窗口左右沿一步
+    const onWindowLedge = Boolean(this.targetWin) && c.goHomeAt === 0 && Math.abs(c.y - band.y) <= 12;
+    if (onWindowLedge) {
+      c.x = clamp(c.x, band.catMinX, band.catMaxX);
+      c.y = band.y;
     }
 
     // 5. 鼠标悬停被摸（停在猫身上 0.3s → 立即停下蹭头眯眼，不打断浇水/爬墙）
@@ -1345,6 +1436,9 @@ export class WindowGardenerEngine {
     // 8. 正在执行园艺/追蝶任务
     if (c.job) {
       this._stepJob(g, band, dt);
+      if (onWindowLedge) {
+        c.x = clamp(c.x, band.catMinX, band.catMaxX);
+      }
       return;
     }
 
@@ -1449,6 +1543,11 @@ export class WindowGardenerEngine {
   _stepJob(g, band, dt) {
     const c = this.cat;
     const job = c.job;
+    // 窗口缩放或切窗后，任何移动目标实时钳制在当前窗台安全范围内
+    const clampToBand = (x) => clamp(x, band.catMinX, band.catMaxX);
+    if (Number.isFinite(job.targetX) && (band.isWindow || Math.abs(c.y - band.y) <= 12)) {
+      job.targetX = clampToBand(job.targetX);
+    }
 
     if (job.type === "patrol") {
       if (c.state !== "crawl") this._enterState("crawl");
@@ -1457,11 +1556,12 @@ export class WindowGardenerEngine {
       c.facing = dx >= 0 ? 1 : -1;
       const speed = 64 * dt;
       if (Math.abs(dx) <= speed + 1.5) {
-        c.x = clamp(job.targetX, band.catMinX, band.catMaxX);
+        c.x = clampToBand(job.targetX);
         c.job = null;
         this._enterState("idle");
       } else {
-        c.x += Math.sign(dx) * speed;
+        const nextX = c.x + Math.sign(dx) * speed;
+        c.x = band.isWindow ? clampToBand(nextX) : nextX;
       }
       return;
     }
@@ -1474,13 +1574,14 @@ export class WindowGardenerEngine {
         c.facing = dx >= 0 ? 1 : -1;
         const speed = 68 * dt;
         if (Math.abs(dx) <= speed + 2) {
-          c.x = clamp(job.targetX, band.catMinX, band.catMaxX);
+          c.x = clampToBand(job.targetX);
           c.facing = job.facing;
           job.started = true;
           c.pourFront = true;
           this._enterState(job.waterAction);
         } else {
-          c.x += Math.sign(dx) * speed;
+          const nextX = c.x + Math.sign(dx) * speed;
+          c.x = band.isWindow ? clampToBand(nextX) : nextX;
         }
         return;
       }
@@ -1546,12 +1647,13 @@ export class WindowGardenerEngine {
         c.facing = dx >= 0 ? 1 : -1;
         const speed = 64 * dt;
         if (Math.abs(dx) <= speed + 2) {
-          c.x = clamp(job.targetX, band.catMinX, band.catMaxX);
+          c.x = clampToBand(job.targetX);
           c.facing = job.facing;
           job.started = true;
           this._enterState("tend");
         } else {
-          c.x += Math.sign(dx) * speed;
+          const nextX = c.x + Math.sign(dx) * speed;
+          c.x = band.isWindow ? clampToBand(nextX) : nextX;
         }
         return;
       }
@@ -1587,7 +1689,8 @@ export class WindowGardenerEngine {
           c.facing = b.px >= c.x ? 1 : -1;
           this._enterState("stalk");
         } else {
-          c.x += Math.sign(dx) * speed;
+          const nextX = c.x + Math.sign(dx) * speed;
+          c.x = band.isWindow ? clampToBand(nextX) : nextX;
         }
       } else if (job.phase === "stalk") {
         this._advanceAnim(dt);
@@ -1724,7 +1827,7 @@ export class WindowGardenerEngine {
   }
 
   getTargetFps() {
-    if (this.fullscreenActive) return 0;
+    if (this.isRenderSuppressed()) return 0;
     if (this.t < this._windowDragUntil) return 60;
     const c = this.cat;
     if (

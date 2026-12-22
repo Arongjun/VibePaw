@@ -2,6 +2,27 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [2.1.3] - 2026-12-22
+
+### 中文
+
+- **最大化软件与全屏应用自动隐身三覆层（彻底杜绝遮挡 AutoCAD / IDE / 浏览器底栏按钮）**：
+  - 新增统一全屏与最大化工作区检测（兼容 Windows 最大化 DWM `-8px` 隐形边框与 macOS 最大化）：开启「看剧与全屏免打扰」（默认开启）时，只要屏幕存在铺满工作区的最大化软件或真全屏应用，**桌面小球、窗台花园、冬日飘雪（含副屏镜像）**自动隐藏并进入 0 Hz 零显存休眠，**主桌宠仅在真全屏视频/游戏时隐藏**，日常办公软件最大化时依然陪伴不遮挡底部状态栏。
+  - 若同时开启**光标拖尾**与冬日飘雪，最大化软件时仅暂停并清空雪景、保留光标拖尾正常工作；真全屏时一并隐藏。切换设置中心「始终显示」可随时按需保留全部装饰层。
+  - **窗台花园二次底栏避让**：即使是非最大化分屏窗口（如右半屏 `Win+→`），只要窗口覆盖右下角任务栏/程序坞边缘，窗台花园同样自动收起穿透，不再落到右下角盖住软件按钮。
+- **修复窗台园丁猫在小窗口/缩窗时越界走到窗口外的问题**：
+  - 从桌面底栏切回窗口、或将宽窗口拖窄/缩放时，立即清理旧底栏巡逻目标并同步重算/钳制当前园艺任务 `targetX`，同时在 `_stepJob()` 每帧步进与 `_updateCat()` 主循环建立硬性窗台边界不变量；
+  - `getLedgeBand()` 升级为按窗口可见区域与当前猫缩放（`catScale`）自适应留边，极窄或贴边窗口下小猫也稳稳停在窗沿之内零越界。
+
+### English
+
+- **Auto-Hide Companion Balls, Window Gardener, and Winter Snow on Maximized & Fullscreen Apps:**
+  - Adds unified maximized-work-area and true-fullscreen detection (`has_maximized_or_fullscreen_app`, supporting Windows DWM `-8px` maximized frames and macOS zoomed windows). When Do-Not-Disturb is enabled (default), maximized apps (AutoCAD, IDEs, browsers) automatically hide Companion Balls, Window Gardener, and Winter Snow (including secondary display mirror) at 0 Hz / `0×0` canvas so bottom status bars and buttons are never obstructed, while the main desktop pet stays visible and hides only for true fullscreen video/games.
+  - Preserves Cursor Trail on maximized apps when paired with Winter Snow (pausing and clearing snow only, while hiding both on true fullscreen).
+  - Adds bottom-right floor-strip occlusion suppression (`_isFloorStripOccluded`) in Window Gardener so right-half snapped windows also never get bottom-right fallback grass over their status bars.
+- **Keep Window Gardener Cat Strictly Inside Small, Narrow, or Resized Windows:**
+  - Clears stale dock-patrol jobs on window re-attachment, translates and clamps active job `targetX` on resize/drag, enforces per-step and main-loop `[catMinX, catMaxX]` ledge invariants, and adapts ledge margins to visible on-screen window bounds and `catScale`.
+
 ## [2.1.2] - 2026-12-22
 
 ### 中文

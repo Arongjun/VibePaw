@@ -469,7 +469,7 @@ function renderSidebar() {
   pageIconEl.src = `assets/ui/menu/${cur.icon}`;
   pageTitleEl.textContent = cur.label;
   pageDescEl.textContent = cur.desc;
-  brandVerEl.textContent = `v${state.appVersion || "2.1.2"} · ${state.skinName || "小黑 2D"}`;
+  brandVerEl.textContent = `v${state.appVersion || "2.1.3"} · ${state.skinName || "小黑 2D"}`;
   if (aboutBadgeEl) aboutBadgeEl.hidden = !state.updateInfo?.available;
 }
 
@@ -875,10 +875,10 @@ function makeWatchDndRow() {
   const toggles = state.toggles || {};
   const desc =
     mode === "auto-hide"
-      ? "日常录屏始终出镜；看全屏视频时自动隐藏桌宠与小黑球并静音，退出全屏无感恢复（默认推荐）"
+      ? "日常录屏始终出镜；软件最大化铺满屏幕时自动隐藏小球、窗台花园与冬日飘雪（不遮挡底栏按钮）；看全屏视频时连同主宠一并隐藏并静音（默认推荐）"
       : mode === "quiet"
-        ? "窗口看剧/开会也立即静音并暂停气泡打扰，全屏时同步自动隐藏（重启后自动恢复默认）"
-        : "关闭全屏隐藏，连全屏录屏与全屏视频前也会显示桌宠与小黑球（托盘菜单可随时一键切回）";
+        ? "窗口看剧/开会也立即静音并暂停气泡打扰；最大化软件自动隐藏小球/花园/飘雪，真全屏时同步隐藏主宠（重启后恢复默认）"
+        : "关闭全屏与最大化自动隐藏，全屏视频与最大化软件前也会保持显示桌宠及装饰层（托盘菜单可随时一键切回）";
   const toasts = {
     "auto-hide": "已切换：全屏自动隐藏（日常录屏照常出镜）",
     quiet: "已开启：全程静音免打扰（窗口看剧也不打扰）",
@@ -3930,7 +3930,7 @@ function renderSystemTab() {
 
   const aboutCard = makeCard({
     icon: "💚",
-    title: `关于 VibePaw v${state.appVersion || "2.1.2"}`,
+    title: `关于 VibePaw v${state.appVersion || "2.1.3"}`,
     sub: "你的桌面 2D & 3D 键盘宠伙伴 · 开源协议 GPL-3.0-only",
     body: [
       el("div", { style: { display: "flex", gap: "10px", "flex-wrap": "wrap", "align-items": "center" } }, [

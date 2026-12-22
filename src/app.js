@@ -290,7 +290,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "2.1.2",
+  appVersion: "2.1.3",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -4698,7 +4698,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.2"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.3"}）`;
   return null;
 }
 
@@ -6070,7 +6070,7 @@ function buildMenuStateSnapshot() {
   const activeProfile = getSkinProfile(activeKey);
   const activeSkinName = S.activeCustomPet?.name || SKIN().name || "水豚噜噜";
   return {
-    appVersion: S.appVersion || "2.1.2",
+    appVersion: S.appVersion || "2.1.3",
     skin: SKIN().id,
     skinName: activeSkinName,
     buddyName: activeProfile.buddyName,
@@ -6347,7 +6347,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "2.1.2"}`;
+    verEl.textContent = `v${S.appVersion || "2.1.3"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -7830,7 +7830,7 @@ async function start() {
     if (!isObsMode && !S.autostartSilent && S.entranceMode !== "off" && SKIN().id !== "xiaohei2d") {
       setTimeout(() => triggerUniversalPetAction("entrance"), 160);
     }
-    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.2"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.3"; updateMenuState(); }).catch(() => {});
     initPresence();
     invoke("get_agent_api_status")
       .then((st) => {

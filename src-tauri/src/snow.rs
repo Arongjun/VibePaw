@@ -117,6 +117,51 @@ impl BoundDisplay {
     }
 }
 
+/// 判断当前显示器上是否存在全屏应用，或最大化铺满工作区的应用（如 AutoCAD / IDE / 浏览器等）。
+/// 桌面装饰覆层（桌面小球、窗台花园、冬日飘雪）开启免打扰时统一据此自动退避，避免遮挡软件底栏按钮。
+pub(crate) fn has_maximized_or_fullscreen_app(
+    host: &BoundDisplay,
+    sample: &PlatformSample,
+) -> bool {
+    if sample.fullscreen {
+        return true;
+    }
+    let work_x0 = host.left_reserved.max(0.0);
+    let work_y0 = host.work_area_top.max(0.0);
+    let work_x1 = (host.screen_w - host.right_reserved.max(0.0)).max(work_x0);
+    let work_y1 = (host.screen_h - host.bottom_reserved.max(0.0)).max(work_y0);
+    let work_w = work_x1 - work_x0;
+    let work_h = work_y1 - work_y0;
+    if work_w < 200.0 || work_h < 120.0 {
+        return false;
+    }
+    sample.windows.iter().any(|w| {
+        if !(w.x.is_finite() && w.y.is_finite() && w.w.is_finite() && w.h.is_finite()) {
+            return false;
+        }
+        let ix0 = w.x.max(work_x0);
+        let iy0 = w.y.max(work_y0);
+        let ix1 = (w.x + w.w).min(work_x1);
+        let iy1 = (w.y + w.h).min(work_y1);
+        let vis_w = (ix1 - ix0).max(0.0);
+        let vis_h = (iy1 - iy0).max(0.0);
+        vis_w >= work_w * 0.92 && vis_h >= work_h * 0.88
+    })
+}
+
+fn snow_suppressed(
+    config: &SnowSceneConfig,
+    host: Option<&BoundDisplay>,
+    sample: &PlatformSample,
+) -> bool {
+    if sample.fullscreen {
+        return true;
+    }
+    config.enabled
+        && config.avoid_fullscreen
+        && host.is_some_and(|h| has_maximized_or_fullscreen_app(h, sample))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SnowWindowDto {
@@ -650,6 +695,7 @@ impl Inner {
             && self.config.enabled
             && self.surfaces.last.is_some()
             && !self.fs_hidden
+            && !snow_suppressed(&self.config, self.bound.as_ref(), &self.last_sample)
             && !self.capture_failure
             && !self.config.hide_from_screen_capture
             && !self.last_sample.reduced_motion
@@ -1810,8 +1856,9 @@ fn native_state(inner: &Inner, expected_gen: u64) -> Option<NativeState> {
         return None;
     }
     let visible = inner.mode().needed() && !inner.fs_hidden && !inner.capture_failure;
+    let snow_blocked = snow_suppressed(&inner.config, inner.bound.as_ref(), &inner.last_sample);
     Some(NativeState {
-        ignore_cursor: !inner.config.enabled || !visible || !inner.watchdog.capture || inner.last_sample.fullscreen,
+        ignore_cursor: !inner.config.enabled || !visible || !inner.watchdog.capture || snow_blocked,
         visible,
         level: native::overlay_level(),
         #[cfg(target_os = "macos")]
@@ -2568,6 +2615,27 @@ pub(crate) fn restore_on_startup(app: &AppHandle) -> Result<(), String> {
     })
 }
 
+/// 当用户在设置中心或托盘切换全局「看剧与全屏免打扰」时，同步冬日飘雪避让策略并立即生效。
+pub(crate) fn apply_global_avoid_fullscreen(app: &AppHandle, avoid_fullscreen: bool) {
+    let Some(state) = app.try_state::<Arc<SnowState>>() else {
+        return;
+    };
+    let state = Arc::clone(&state);
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if lock(&state).config.avoid_fullscreen == avoid_fullscreen {
+            return;
+        }
+        let _ = commit_config(&handle, &state, true, false, move |cfg| {
+            let mut next = cfg.clone();
+            next.avoid_fullscreen = avoid_fullscreen;
+            next
+        })
+        .await;
+        wake_worker(&POLL_THREAD);
+    });
+}
+
 fn restore_enabled(state: &SnowState, start: impl FnOnce() -> ConfigCommit) -> Result<(), String> {
     if !lock(state).mode().needed() {
         return Ok(());
@@ -2706,9 +2774,13 @@ fn commit_shared_lifecycle<W: OverlayWindow>(
             // Stay hidden until the first fullscreen sample if protection is enabled.
             inner.fs_hidden = if next_mode == OverlayMode::Trail {
                 inner.last_sample.fullscreen
+            } else if next_trail.enabled {
+                (inner.config.avoid_fullscreen && inner.surfaces.last.is_none())
+                    || (inner.last_sample.fullscreen
+                        && (!inner.config.enabled || inner.config.avoid_fullscreen))
             } else {
-                inner.config.avoid_fullscreen
-                    && (inner.surfaces.last.is_none() || inner.last_sample.fullscreen)
+                let blocked = snow_suppressed(&inner.config, inner.bound.as_ref(), &inner.last_sample);
+                inner.config.avoid_fullscreen && (inner.surfaces.last.is_none() || blocked)
             };
             inner.generation
         };
@@ -2802,7 +2874,7 @@ fn env_event(inner: &Inner, sample: &PlatformSample) -> SnowEnvEvent {
         inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
     SnowEnvEvent {
         reduced_motion: sample.reduced_motion,
-        fullscreen_active: sample.fullscreen,
+        fullscreen_active: snow_suppressed(&inner.config, inner.bound.as_ref(), sample),
         battery_saver_active: sample.battery_saver,
         effective_save_battery: effective,
         interactive_mode: inner.watchdog.interactive,
@@ -2907,7 +2979,7 @@ fn environment_from(
     let effective =
         inner.config.save_battery || (inner.config.auto_battery_saver && sample.battery_saver);
     SnowEnvironmentDto {
-        fullscreen_active: sample.fullscreen,
+        fullscreen_active: snow_suppressed(&inner.config, Some(host), sample),
         battery_saver_active: sample.battery_saver,
         effective_save_battery: effective,
         interactive_mode: inner.watchdog.interactive,
@@ -2952,6 +3024,7 @@ impl SnowSurfacesEvent {
     fn from_sample(
         host: Option<&BoundDisplay>,
         sample: &PlatformSample,
+        fullscreen_active: bool,
         ts_ms: u64,
         space_switched: bool,
         moving: bool,
@@ -2964,7 +3037,7 @@ impl SnowSurfacesEvent {
             work_area_top: host.map_or(0.0, |host| host.work_area_top),
             space_switched,
             moving,
-            fullscreen_active: sample.fullscreen,
+            fullscreen_active,
             interaction_exclusions: sample.interaction_exclusions.clone(),
             dock: sample.dock.clone(),
             windows: sample.windows.clone(),
@@ -2976,7 +3049,8 @@ impl SnowSurfacesEvent {
 fn scene_snapshot<R: tauri::Runtime>(app: &AppHandle<R>, state: &SnowState) -> SnowStateDto {
     with_environment(app, state, |inner, host, sample| {
         let surfaces = inner.surfaces.last.clone().unwrap_or_else(|| {
-            SnowSurfacesEvent::from_sample(host, sample, geometry_ms(), false, false)
+            let blocked = snow_suppressed(&inner.config, host, sample);
+            SnowSurfacesEvent::from_sample(host, sample, blocked, geometry_ms(), false, false)
         });
         SnowStateDto {
             config: view(&inner.config, inner.watchdog.interactive),
@@ -3208,6 +3282,7 @@ impl SurfaceTracker {
         &mut self,
         host: &BoundDisplay,
         sample: &PlatformSample,
+        fullscreen_active: bool,
         host_changed: bool,
         now: Instant,
         ts_ms: u64,
@@ -3243,7 +3318,7 @@ impl SurfaceTracker {
                 && old.work_area_top == host.work_area_top
                 && old.dock == sample.dock
                 && old.interaction_exclusions == sample.interaction_exclusions
-                && old.fullscreen_active == sample.fullscreen
+                && old.fullscreen_active == fullscreen_active
                 && old.moving == self.moving(now)
             {
                 return None;
@@ -3252,6 +3327,7 @@ impl SurfaceTracker {
         let next = SnowSurfacesEvent::from_sample(
             Some(host),
             sample,
+            fullscreen_active,
             ts_ms,
             space_switched,
             self.moving(now),
@@ -3417,6 +3493,7 @@ impl Inner {
             }
         }
         let host_changed = !self.bound.as_ref().is_some_and(|old| same_host(old, &host));
+        let snow_blocked = snow_suppressed(&self.config, Some(&host), &sample);
         if self.trail.config.enabled {
             if sample.fullscreen || sample.reduced_motion {
                 self.gate_trail(false);
@@ -3432,7 +3509,7 @@ impl Inner {
         let capture_area_changed = self.last_sample.interaction_exclusions != sample.interaction_exclusions;
         let switched = self.foreground.update(sample.foreground);
         if (switched && !self.bank.accept_activation(sample.foreground, now))
-            || host_changed || capture_area_changed || sample.fullscreen || !sample.measured_bank
+            || host_changed || capture_area_changed || snow_blocked || !sample.measured_bank
             || self.last_sample.dock != sample.dock || self.last_sample.occluders != sample.occluders
         {
             dock_drag::cancel(self);
@@ -3467,18 +3544,23 @@ impl Inner {
                 _ => None,
             }
         } else { None };
-        if switched || host_changed || sample.fullscreen || self.watchdog.capture || activation.is_some() {
+        if switched || host_changed || snow_blocked || self.watchdog.capture || activation.is_some() {
             self.surfaces.title_grip = activation.as_ref().and_then(|ledge| ledge.activation_grip);
         }
         if switched || (host_changed && self.bound.is_some()) {
             self.watchdog.on_blur();
         }
-        if sample.fullscreen {
+        if snow_blocked {
             self.watchdog.on_fullscreen();
         } else {
             self.watchdog.fullscreen = false;
         }
-        let hide = sample.fullscreen && (!self.config.enabled || self.config.avoid_fullscreen);
+        // 指针拖尾同时开启时，最大化软件仅清屏暂停飘雪而不隐藏整窗，保证光标拖尾照常工作；真正全屏时一并隐藏。
+        let hide = if self.trail.config.enabled {
+            sample.fullscreen && (!self.config.enabled || self.config.avoid_fullscreen)
+        } else {
+            snow_blocked && (!self.config.enabled || self.config.avoid_fullscreen)
+        };
         let visibility_changed = hide != self.fs_hidden;
         self.fs_hidden = hide;
         let surfaces = self.config.enabled.then(|| {
@@ -3489,13 +3571,21 @@ impl Inner {
                     &self.last_sample, &sample, now, shifted, self.surfaces.title_grip,
                 ));
             }
-            self.surfaces.update(&host, &sample, host_changed, now, ts_ms, shifted || rebased)
+            self.surfaces.update(
+                &host,
+                &sample,
+                snow_blocked,
+                host_changed,
+                now,
+                ts_ms,
+                shifted || rebased,
+            )
         }).flatten();
         self.bound = Some(host);
         self.last_sample = sample;
         let sig = EnvSig {
             reduced_motion: self.last_sample.reduced_motion,
-            fullscreen: self.last_sample.fullscreen,
+            fullscreen: snow_blocked,
             battery: self.last_sample.battery_saver,
             effective: save_battery_active(self),
             interactive: self.watchdog.interactive,
@@ -3649,7 +3739,9 @@ fn current_interval(state: &SnowState, gen: u64, now: Instant) -> Option<Duratio
                 .max(Duration::from_millis(1))
         }));
     }
-    if !inner.fs_hidden && !save_battery_active(&inner)
+    let snow_paused = inner.fs_hidden
+        || snow_suppressed(&inner.config, inner.bound.as_ref(), &inner.last_sample);
+    if !snow_paused && !save_battery_active(&inner)
         && inner.surfaces.live_drag_until.is_some_and(|until| now < until)
     {
         return Some(LIVE_DRAG_INTERVAL);
@@ -3657,7 +3749,7 @@ fn current_interval(state: &SnowState, gen: u64, now: Instant) -> Option<Duratio
     if inner.surfaces.moving(now) || inner.surfaces.grip_until.is_some_and(|until| now < until) {
         return Some(DRAG_INTERVAL);
     }
-    Some(Duration::from_millis(if inner.fs_hidden {
+    Some(Duration::from_millis(if snow_paused {
         500
     } else if save_battery_active(&inner) {
         83
@@ -4570,7 +4662,8 @@ pub async fn close_snow_panel(
 // logical bounds as the FX surface and the same Windows icon gutters.
 fn workshop_ready(inner: &Inner) -> bool {
     if !inner.config.snowballs_enabled || !inner.watchdog.interactive || inner.capture_failure
-        || inner.last_sample.fullscreen || inner.streams.overlay.is_none()
+        || snow_suppressed(&inner.config, inner.bound.as_ref(), &inner.last_sample)
+        || inner.streams.overlay.is_none()
     {
         return false;
     }
@@ -4620,7 +4713,8 @@ pub(crate) fn snow_action(
     let (gen, active) = {
         let inner = lock(&state);
         if name == "snow_buddy_now"
-            && (inner.watchdog.interactive || inner.last_sample.fullscreen
+            && (inner.watchdog.interactive
+                || snow_suppressed(&inner.config, inner.bound.as_ref(), &inner.last_sample)
                 || inner.last_sample.reduced_motion || save_battery_active(&inner)
                 || inner.capture_failure || inner.fs_hidden || inner.streams.overlay.is_none()
                 || inner.surfaces.last.is_none())
@@ -4706,7 +4800,7 @@ async fn update_interaction(
         let visible = !inner.fs_hidden && !inner.capture_failure;
         if enabled.is_some() { dock_drag::cancel(&mut inner); }
         let can_arm = visible
-            && !inner.last_sample.fullscreen
+            && !snow_suppressed(&inner.config, inner.bound.as_ref(), &inner.last_sample)
             && may_reset_interactive_deadline(caller.label(), enabled == Some(true));
         let switched = (can_arm || inner.watchdog.interactive)
             && inner.foreground.update(native::foreground());
@@ -8570,5 +8664,167 @@ mod tests {
         let mac = include_str!("snow_platform_mac.rs");
         assert!(mac.contains("pthread_main_np"));
         assert!(mac.contains("orderFrontRegardless"));
+    }
+
+    #[test]
+    fn maximized_app_detection_matches_win_mac_maximized_and_ignores_floating() {
+        let win_host = BoundDisplay {
+            phys_x: 0.0,
+            phys_y: 0.0,
+            phys_w: 1920.0,
+            phys_h: 1080.0,
+            scale: 1.0,
+            logical_x: 0.0,
+            logical_y: 0.0,
+            screen_w: 1920.0,
+            screen_h: 1080.0,
+            work_area_top: 0.0,
+            bottom_reserved: 48.0,
+            left_reserved: 0.0,
+            right_reserved: 0.0,
+        };
+        let make_win = |id: u64, x: f64, y: f64, w: f64, h: f64| SnowWindowDto {
+            id,
+            owner_pid: 42,
+            corner_radius: None,
+            x,
+            y,
+            w,
+            h,
+            z_order: 0,
+        };
+
+        // True fullscreen
+        assert!(has_maximized_or_fullscreen_app(
+            &win_host,
+            &PlatformSample { fullscreen: true, ..Default::default() }
+        ));
+        // Maximized AutoCAD covering work area exactly
+        assert!(has_maximized_or_fullscreen_app(
+            &win_host,
+            &PlatformSample {
+                windows: vec![make_win(1, 0.0, 0.0, 1920.0, 1032.0)],
+                ..Default::default()
+            }
+        ));
+        // Maximized Windows DWM window with -8px invisible resize borders
+        assert!(has_maximized_or_fullscreen_app(
+            &win_host,
+            &PlatformSample {
+                windows: vec![make_win(2, -8.0, -8.0, 1936.0, 1048.0)],
+                ..Default::default()
+            }
+        ));
+        // macOS maximized/zoomed app filling work area between menu bar (28) and Dock (70)
+        let mac_host = BoundDisplay {
+            screen_w: 1440.0,
+            screen_h: 900.0,
+            work_area_top: 28.0,
+            bottom_reserved: 70.0,
+            ..win_host.clone()
+        };
+        assert!(has_maximized_or_fullscreen_app(
+            &mac_host,
+            &PlatformSample {
+                windows: vec![make_win(3, 0.0, 28.0, 1440.0, 802.0)],
+                ..Default::default()
+            }
+        ));
+        // Floating window and half-screen split window must NOT trigger maximized hide
+        assert!(!has_maximized_or_fullscreen_app(
+            &win_host,
+            &PlatformSample {
+                windows: vec![make_win(4, 240.0, 160.0, 900.0, 620.0)],
+                ..Default::default()
+            }
+        ));
+        assert!(!has_maximized_or_fullscreen_app(
+            &win_host,
+            &PlatformSample {
+                windows: vec![make_win(5, 960.0, 0.0, 960.0, 1032.0)],
+                ..Default::default()
+            }
+        ));
+        assert!(!has_maximized_or_fullscreen_app(&win_host, &PlatformSample::default()));
+    }
+
+    #[test]
+    fn maximized_app_hides_snow_but_preserves_cursor_trail_overlay() {
+        let host = BoundDisplay {
+            phys_x: 0.0,
+            phys_y: 0.0,
+            phys_w: 1920.0,
+            phys_h: 1080.0,
+            scale: 1.0,
+            logical_x: 0.0,
+            logical_y: 0.0,
+            screen_w: 1920.0,
+            screen_h: 1080.0,
+            work_area_top: 0.0,
+            bottom_reserved: 48.0,
+            left_reserved: 0.0,
+            right_reserved: 0.0,
+        };
+        let maximized = PlatformSample {
+            fullscreen: false,
+            windows: vec![SnowWindowDto {
+                id: 99,
+                owner_pid: 777,
+                corner_radius: None,
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1032.0,
+                z_order: 0,
+            }],
+            ..Default::default()
+        };
+        let now = Instant::now();
+
+        // 1. Snow-only with avoid_fullscreen=true hides native overlay and marks fullscreen_active
+        let mut inner = Inner::new(SnowSceneConfig {
+            enabled: true,
+            avoid_fullscreen: true,
+            ..Default::default()
+        });
+        inner.active = true;
+        let out = inner.accept_sample(host.clone(), maximized.clone(), now, 100);
+        assert!(inner.fs_hidden, "snow-only overlay must hide on maximized app");
+        assert!(out.surfaces.unwrap().fullscreen_active);
+        assert!(env_event(&inner, &inner.last_sample).fullscreen_active);
+        assert!(!inner.pet_snow_active());
+
+        // 2. Snow + Cursor Trail keeps native overlay visible on maximized app while pausing snow
+        let mut both = Inner::new(SnowSceneConfig {
+            enabled: true,
+            avoid_fullscreen: true,
+            ..Default::default()
+        });
+        both.active = true;
+        both.trail.config.enabled = true;
+        let out_both = both.accept_sample(host.clone(), maximized.clone(), now, 200);
+        assert!(!both.fs_hidden, "cursor trail overlay must stay visible on maximized app");
+        assert!(out_both.surfaces.unwrap().fullscreen_active, "snow scene must still pause on maximized app");
+        assert!(!both.pet_snow_active());
+        assert!(native_state(&both, 0).unwrap().ignore_cursor);
+        // True fullscreen still hides Snow + Trail together
+        let _ = both.accept_sample(
+            host.clone(),
+            PlatformSample { fullscreen: true, ..Default::default() },
+            now + Duration::from_secs(1),
+            300,
+        );
+        assert!(both.fs_hidden, "true fullscreen must hide snow + trail overlay");
+
+        // 3. Always-show (avoid_fullscreen=false) keeps snow visible on maximized app
+        let mut always = Inner::new(SnowSceneConfig {
+            enabled: true,
+            avoid_fullscreen: false,
+            ..Default::default()
+        });
+        always.active = true;
+        let out_always = always.accept_sample(host, maximized, now, 400);
+        assert!(!always.fs_hidden);
+        assert!(!out_always.surfaces.unwrap().fullscreen_active);
     }
 }

@@ -438,7 +438,7 @@ fn apply_overlay_visible_on_main(app: &AppHandle, visible: bool, avoid_fullscree
 pub(crate) fn apply_fullscreen_state(
     app: &AppHandle,
     avoid_fullscreen: bool,
-    screen_is_fullscreen: bool,
+    overlay_blocked: bool,
 ) {
     let Some(state) = app.try_state::<Arc<GardenState>>() else {
         return;
@@ -446,7 +446,7 @@ pub(crate) fn apply_fullscreen_state(
     if !state.active_flag.load(Ordering::Acquire) {
         return;
     }
-    let effective_fs = avoid_fullscreen && screen_is_fullscreen;
+    let effective_fs = avoid_fullscreen && overlay_blocked;
     let payload_to_send = if let Ok(mut g) = state.inner.lock() {
         g.fullscreen_active = effective_fs;
         if effective_fs {
@@ -542,7 +542,8 @@ pub async fn open_overlay(app: &AppHandle, state: &Arc<GardenState>) -> Result<(
     let host = snow::resolve_host(app, prev_host.as_ref())
         .ok_or_else(|| "无法识别当前主显示器尺寸".to_string())?;
     let sample = native::capture(&host);
-    let effective_fs = sample.fullscreen && crate::hide_on_fullscreen_enabled();
+    let overlay_blocked = snow::has_maximized_or_fullscreen_app(&host, &sample);
+    let effective_fs = overlay_blocked && crate::hide_on_fullscreen_enabled();
     let surfaces = surfaces_json(&host, &sample, effective_fs);
 
     let generation = {
@@ -725,7 +726,8 @@ pub async fn open_overlay(app: &AppHandle, state: &Arc<GardenState>) -> Result<(
                 let sample = native::capture(&host);
                 crate::sync_fullscreen_from_sample(&poll_app, sample.fullscreen);
                 let avoid_fs = crate::hide_on_fullscreen_enabled();
-                let effective_fs = sample.fullscreen && avoid_fs;
+                let overlay_blocked = snow::has_maximized_or_fullscreen_app(&host, &sample);
+                let effective_fs = overlay_blocked && avoid_fs;
                 let surfaces = surfaces_json(&host, &sample, effective_fs);
                 if let Some((t, r)) = resolve_drag_target(&sample) {
                     drag_target = Some(t);

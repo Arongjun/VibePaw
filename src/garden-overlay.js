@@ -206,7 +206,7 @@ function fitDynamicCanvas(band, nowMs) {
 }
 
 function syncHoverHit(next) {
-  const want = Boolean(next) && !engine.fullscreenActive;
+  const want = Boolean(next) && !engine.isRenderSuppressed();
   if (want === hoverHit) return;
   hoverHit = want;
   core?.invoke("garden_set_hover_hit", { hit: want }).catch(() => {});
@@ -691,7 +691,7 @@ function drawBadges() {
 }
 
 function renderFrame(nowMs = performance.now()) {
-  if (engine.fullscreenActive || document.hidden || !assetsReady) {
+  if (engine.isRenderSuppressed() || document.hidden || !assetsReady) {
     releaseCanvasBuffer();
     return;
   }
@@ -802,7 +802,7 @@ let lastTs = performance.now();
 let lastDrawTs = 0;
 
 function ensureLoop() {
-  if (rafId || document.hidden || engine.fullscreenActive) return;
+  if (rafId || document.hidden || engine.isRenderSuppressed()) return;
   lastTs = performance.now();
   rafId = requestAnimationFrame(tick);
 }
@@ -825,7 +825,7 @@ document.addEventListener("visibilitychange", () => {
 
 function tick(now) {
   rafId = 0;
-  if (document.hidden || engine.fullscreenActive) {
+  if (document.hidden || engine.isRenderSuppressed()) {
     releaseCanvasBuffer();
     return;
   }
@@ -859,20 +859,29 @@ async function boot() {
         ensureLoop();
       } else if (msg.type === "surfaces") {
         engine.syncSurfaces(msg.payload);
-        updateHoverAt(engine.pointer.x, engine.pointer.y);
-        if (engine.fullscreenActive) {
+        if (engine.isRenderSuppressed()) {
+          closeMenu();
+          syncHoverHit(false);
           stopLoop();
           releaseCanvasBuffer();
         } else {
+          updateHoverAt(engine.pointer.x, engine.pointer.y);
           ensureLoop();
         }
       } else if (msg.type === "window_shift" && msg.payload) {
         if (engine.applyWindowShift(msg.payload)) {
-          updateHoverAt(engine.pointer.x, engine.pointer.y);
-          const now = performance.now();
-          lastDrawTs = now;
-          renderFrame(now);
-          ensureLoop();
+          if (engine.isRenderSuppressed()) {
+            closeMenu();
+            syncHoverHit(false);
+            stopLoop();
+            releaseCanvasBuffer();
+          } else {
+            updateHoverAt(engine.pointer.x, engine.pointer.y);
+            const now = performance.now();
+            lastDrawTs = now;
+            renderFrame(now);
+            ensureLoop();
+          }
         }
       } else if (msg.type === "pointer" && msg.payload) {
         engine.updatePointer(msg.payload.x, msg.payload.y, 0.02);

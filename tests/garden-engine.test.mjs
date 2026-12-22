@@ -278,15 +278,64 @@ test("Windows maximized/top-flush windows never get top-titlebar grass or block 
     ],
   });
 
-  // Must NOT mount onto maximized top edge or hidden window behind it; must fall back to taskbar floor
+  // Must NOT mount onto maximized top edge or hidden window behind it; floor strip is also occluded by maximized app
   assert.equal(eng.targetWin, null);
   const band = eng.getLedgeBand();
   assert.equal(band.isWindow, false);
   assert.equal(band.y, 1032);
-  // Top-right close/maximize/minimize caption buttons (y = 0..32) must never be hit
+  assert.equal(eng.isFloorSuppressed(), true);
+  assert.equal(eng.isRenderSuppressed(), true);
+  assert.equal(eng.getTargetFps(), 0);
+  // Top-right close/maximize/minimize caption buttons AND bottom-right status bar buttons must never be hit
   assert.equal(eng.hitTestGarden(1900, 14), null);
   assert.equal(eng.hitTestGarden(1840, 14), null);
   assert.equal(eng.hitTestCat(1900, 14, 8), false);
+  assert.equal(eng.hitTestGarden(1700, 1020), null);
+  assert.equal(eng.hitTestCat(1700, 1020, 8), false);
+
+  // Right-half snapped window covering bottom-right dock strip also suppresses dock fallback lawn
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    leftReserved: 0,
+    rightReserved: 0,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 503,
+    windows: [
+      { id: 503, x: 960, y: 0, w: 960, h: 1032, zOrder: 0, cornerRadius: 0 },
+    ],
+    occluders: [
+      { x: 960, y: 0, w: 960, h: 1032, zOrder: 0 },
+    ],
+  });
+  assert.equal(eng.targetWin, null);
+  assert.equal(eng.isFloorSuppressed(), true);
+  assert.equal(eng.getTargetFps(), 0);
+
+  // Left-half snapped window leaves bottom-right dock strip clear, so dock fallback stays visible
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    leftReserved: 0,
+    rightReserved: 0,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 504,
+    windows: [
+      { id: 504, x: 0, y: 0, w: 960, h: 1032, zOrder: 0, cornerRadius: 0 },
+    ],
+    occluders: [
+      { x: 0, y: 0, w: 960, h: 1032, zOrder: 0 },
+    ],
+  });
+  assert.equal(eng.targetWin, null);
+  assert.equal(eng.isFloorSuppressed(), false);
+  assert.ok(eng.getTargetFps() >= 24);
 
   // Floating window brought IN FRONT of maximized window (zOrder 0, y = 160 >= 44) mounts cleanly above y=160
   eng.syncSurfaces({
@@ -340,6 +389,94 @@ test("applyWindowShift tracks dragged window at 60fps, shifts cat/butterflies, a
   eng.applyWindowShift({ id: 101, x: 320, y: 190, w: 720, h: 500 });
   assert.equal(eng.targetWin?.id, 101);
   assert.equal(eng.cat.y, 190);
+});
+
+test("gardener cat never walks off a small or shrunken window (even after dock patrol or resize)", () => {
+  const eng = new WindowGardenerEngine({ enabled: true, catScale: 1.6 }, { rng: makeSeededRng(123) });
+  // 1. Start on a wide window, drop to dock floor (which schedules patrol toward screenW - 220 = 1700),
+  //    then attach to a small left-side window (x=0, w=480) — cat must NOT walk across desktop to x=1700!
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 701,
+    windows: [{ id: 701, x: 100, y: 160, w: 1400, h: 640, zOrder: 0, cornerRadius: 8 }],
+    occluders: [],
+  });
+  // Drop to empty desktop -> creates patrol job toward screenW - 220 (1700)
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 0,
+    windows: [],
+    occluders: [],
+  });
+  assert.equal(eng.targetWin, null);
+  assert.ok(eng.cat.job && eng.cat.job.targetX > 1500);
+
+  // Small window opens on far left (x=0..480)
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 702,
+    windows: [{ id: 702, x: 0, y: 120, w: 480, h: 700, zOrder: 0, cornerRadius: 8 }],
+    occluders: [],
+  });
+  const smallBand = eng.getLedgeBand();
+  assert.ok(smallBand.x0 >= 0 && smallBand.x1 <= 480);
+  for (let i = 0; i < 300; i++) {
+    eng.step(0.033);
+    assert.ok(
+      eng.cat.x >= smallBand.catMinX - 0.5 && eng.cat.x <= smallBand.catMaxX + 0.5,
+      `step ${i}: cat.x=${eng.cat.x} escaped small window [${smallBand.catMinX}, ${smallBand.catMaxX}]`,
+    );
+  }
+
+  // 2. Shrink a wide window mid-patrol (w=1400 -> w=240) — cat and job.targetX must clamp immediately
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 703,
+    windows: [{ id: 703, x: 40, y: 140, w: 1400, h: 600, zOrder: 0, cornerRadius: 8 }],
+    occluders: [],
+  });
+  eng.cat.job = { type: "patrol", targetX: 1380 };
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 703,
+    windows: [{ id: 703, x: 40, y: 140, w: 240, h: 600, zOrder: 0, cornerRadius: 8 }],
+    occluders: [],
+  });
+  const narrowBand = eng.getLedgeBand();
+  assert.ok(narrowBand.x0 >= 40 && narrowBand.x1 <= 280);
+  assert.ok(narrowBand.catMinX <= narrowBand.catMaxX);
+  for (let i = 0; i < 200; i++) {
+    eng.step(0.033);
+    assert.ok(
+      eng.cat.x >= narrowBand.catMinX - 0.5 && eng.cat.x <= narrowBand.catMaxX + 0.5,
+      `shrink step ${i}: cat.x=${eng.cat.x} escaped narrow window [${narrowBand.catMinX}, ${narrowBand.catMaxX}]`,
+    );
+  }
 });
 
 test("Window Gardener MIT asset bundle and manifest are complete and consistent", () => {

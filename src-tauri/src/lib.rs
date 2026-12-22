@@ -157,9 +157,13 @@ fn apply_main_fullscreen_hidden(app: &tauri::AppHandle, hidden: bool) {
 
 fn apply_fullscreen_policy_now(app: tauri::AppHandle, avoid_fullscreen: bool) {
     std::thread::spawn(move || {
-        let screen_is_fs = snow::resolve_host(&app, None)
-            .map(|host| native_platform::capture(&host).fullscreen)
-            .unwrap_or(false);
+        let (screen_is_fs, overlay_blocked) = snow::resolve_host(&app, None)
+            .map(|host| {
+                let sample = native_platform::capture(&host);
+                let blocked = snow::has_maximized_or_fullscreen_app(&host, &sample);
+                (sample.fullscreen, blocked)
+            })
+            .unwrap_or((false, false));
         let should_hide_main = avoid_fullscreen && screen_is_fs;
 
         let h = app.clone();
@@ -176,9 +180,10 @@ fn apply_fullscreen_policy_now(app: tauri::AppHandle, avoid_fullscreen: bool) {
         {
             apply_main_fullscreen_hidden(&app, should_hide_main);
         }
-        companion::apply_fullscreen_state(&app, avoid_fullscreen, screen_is_fs);
-        garden::apply_fullscreen_state(&app, avoid_fullscreen, screen_is_fs);
+        companion::apply_fullscreen_state(&app, avoid_fullscreen, overlay_blocked);
+        garden::apply_fullscreen_state(&app, avoid_fullscreen, overlay_blocked);
         fireworks::apply_fullscreen_state(&app, avoid_fullscreen, screen_is_fs);
+        snow::apply_global_avoid_fullscreen(&app, avoid_fullscreen);
     });
 }
 
