@@ -14,11 +14,11 @@
     <aside class="sc-sidebar">
       <div class="sc-brand" data-tauri-drag-region>
         <div class="sc-brand-avatar" data-tauri-drag-region>
-          <img src="logo.png" alt="VibePaw" width="32" height="32" draggable="false" />
+          <img id="sc-brand-logo" src="logo.png" alt="VibePaw" width="32" height="32" draggable="false" decoding="sync" fetchpriority="high" />
         </div>
         <div class="sc-brand-text" data-tauri-drag-region>
           <strong class="sc-brand-title" data-tauri-drag-region>VibePaw 设置</strong>
-          <span class="sc-brand-sub" id="sc-brand-ver" data-tauri-drag-region>v2.1.1</span>
+          <span class="sc-brand-sub" id="sc-brand-ver" data-tauri-drag-region>v2.1.2</span>
         </div>
       </div>
 
@@ -43,7 +43,7 @@
     <!-- 右侧全幅壁纸与悬浮毛玻璃内容区 -->
     <main class="sc-stage">
       <div class="sc-wallpaper-layer" id="sc-wallpaper-layer" aria-hidden="true">
-        <img id="sc-wp-img" class="sc-wp-img" alt="" draggable="false" />
+        <img id="sc-wp-img" class="sc-wp-img" alt="" draggable="false" decoding="sync" fetchpriority="high" />
         <div class="sc-wp-scrim"></div>
       </div>
 

@@ -469,7 +469,7 @@ function renderSidebar() {
   pageIconEl.src = `assets/ui/menu/${cur.icon}`;
   pageTitleEl.textContent = cur.label;
   pageDescEl.textContent = cur.desc;
-  brandVerEl.textContent = `v${state.appVersion || "2.1.1"} · ${state.skinName || "小黑 2D"}`;
+  brandVerEl.textContent = `v${state.appVersion || "2.1.2"} · ${state.skinName || "小黑 2D"}`;
   if (aboutBadgeEl) aboutBadgeEl.hidden = !state.updateInfo?.available;
 }
 
@@ -3930,7 +3930,7 @@ function renderSystemTab() {
 
   const aboutCard = makeCard({
     icon: "💚",
-    title: `关于 VibePaw v${state.appVersion || "2.1.1"}`,
+    title: `关于 VibePaw v${state.appVersion || "2.1.2"}`,
     sub: "你的桌面 2D & 3D 键盘宠伙伴 · 开源协议 GPL-3.0-only",
     body: [
       el("div", { style: { display: "flex", gap: "10px", "flex-wrap": "wrap", "align-items": "center" } }, [
@@ -4144,6 +4144,17 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+window.addEventListener("storage", (e) => {
+  if (!e?.key || e.key === UI_PREFS_KEY || e.key === CUSTOM_WP_KEY) {
+    uiPrefs = loadUiPrefs();
+    customWpDataUrl = loadCustomWp();
+    applyUiVisuals();
+    if (activeTab === "system" && systemSubTab === "visual" && !isTypingInField()) {
+      renderContent();
+    }
+  }
+});
+
 darkMedia?.addEventListener?.("change", () => {
   if (uiPrefs.theme === "system") applyUiVisuals();
 });
@@ -4223,12 +4234,104 @@ invoke("get_hd_assets_status")
   })
   .catch(() => {});
 
-invoke("get_settings_center_state")
+function waitImageReady(img, timeoutMs = 240) {
+  if (!img || img.hidden) return Promise.resolve();
+  const src = img.getAttribute?.("src") || img.src || "";
+  if (!src) return Promise.resolve();
+  if (img.complete && img.naturalWidth > 0) {
+    if (typeof img.decode === "function") {
+      return Promise.race([
+        img.decode().catch(() => {}),
+        new Promise((r) => setTimeout(r, timeoutMs)),
+      ]);
+    }
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      img.removeEventListener?.("load", onLoad);
+      img.removeEventListener?.("error", finish);
+      resolve();
+    };
+    const onLoad = () => {
+      if (typeof img.decode === "function") {
+        Promise.race([
+          img.decode().catch(() => {}),
+          new Promise((r) => setTimeout(r, 120)),
+        ]).then(finish);
+      } else {
+        finish();
+      }
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    img.addEventListener?.("load", onLoad, { once: true });
+    img.addEventListener?.("error", finish, { once: true });
+  });
+}
+
+function flushFirstPaint(timeoutMs = 36) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    requestAnimationFrame(() => requestAnimationFrame(finish));
+  });
+}
+
+// 立即启动壁纸与主题解析，并行等待初始状态与图片解码完成后再显示窗口，彻底消除白屏闪烁
+applyUiVisuals();
+let initialRendered = false;
+const initialStatePromise = invoke("get_settings_center_state")
   .then((st) => {
+    initialRendered = true;
     applyIncomingState(st || {});
   })
   .catch(() => {
+    initialRendered = true;
     renderAll();
   });
 
-renderAll();
+if (T?.core?.invoke) {
+  const brandLogoEl = document.getElementById("sc-brand-logo");
+  void (async () => {
+    let fallbackTimer = 0;
+    try {
+      const boundedState = new Promise((resolve) => {
+        fallbackTimer = setTimeout(() => {
+          if (!initialRendered) {
+            initialRendered = true;
+            renderAll();
+          }
+          resolve();
+        }, 150);
+        initialStatePromise.finally(() => {
+          clearTimeout(fallbackTimer);
+          resolve();
+        });
+      });
+      await Promise.race([
+        Promise.all([
+          boundedState,
+          waitImageReady(wpImgEl, 240),
+          waitImageReady(brandLogoEl, 180),
+        ]),
+        new Promise((r) => setTimeout(r, 420)),
+      ]);
+      await flushFirstPaint(36);
+    } finally {
+      clearTimeout(fallbackTimer);
+      invoke("reveal_settings_center").catch(() => {});
+    }
+  })();
+} else {
+  renderAll();
+}

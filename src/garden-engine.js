@@ -72,6 +72,7 @@ const GROW_TIME_SEC = 75.0;
 const THIRST_LINE = 0.30;
 const BASE_CAT_HEIGHT_PX = 52; // logical px at scale 1.0
 const BASE_PLANT_HEIGHT_PX = 34; // logical px for 200px full bloom at plantScale 1.0
+const MIN_WINDOW_LEDGE_HEADROOM = 44; // 窗口顶部至少留出 44px 屏幕空间，避免侵入最大化/贴顶软件的标题栏与关闭按钮
 const WATER_ACTIONS = ["water", "tailcan", "pee"];
 const BFLY_ACTIONS = ["swat", "pounce", "reach", "jump"];
 
@@ -151,6 +152,8 @@ export class WindowGardenerEngine {
     this.screenH = 900;
     this.workAreaTop = 28;
     this.bottomReserved = 56;
+    this.leftReserved = 0;
+    this.rightReserved = 0;
     this.dock = null;
     this.windows = [];
     this.occluders = [];
@@ -222,6 +225,7 @@ export class WindowGardenerEngine {
     // 轻提示气泡（如「敲码浇水 +1」）
     this.badges = [];
     this.planDirty = false;
+    this._windowDragUntil = 0;
   }
 
   setConfig(nextConfig) {
@@ -268,6 +272,8 @@ export class WindowGardenerEngine {
     if (Number.isFinite(payload.screenH) && payload.screenH > 100) this.screenH = payload.screenH;
     if (Number.isFinite(payload.workAreaTop)) this.workAreaTop = payload.workAreaTop;
     if (Number.isFinite(payload.bottomReserved)) this.bottomReserved = payload.bottomReserved;
+    if (Number.isFinite(payload.leftReserved)) this.leftReserved = payload.leftReserved;
+    if (Number.isFinite(payload.rightReserved)) this.rightReserved = payload.rightReserved;
     this.dock = payload.dock || null;
     this.windows = Array.isArray(payload.windows) ? payload.windows : [];
     this.occluders = Array.isArray(payload.occluders) ? payload.occluders : [];
@@ -343,11 +349,145 @@ export class WindowGardenerEngine {
     }
   }
 
+  // 高频单窗位移动步（60~120Hz）：零全量重排、即时贴合拖动窗口与园丁猫位置
+  applyWindowShift(shift) {
+    if (!shift || typeof shift !== "object" || this.fullscreenActive) return false;
+    const id = shift.id;
+    const nx = Number(shift.x);
+    const ny = Number(shift.y);
+    const nw = Number(shift.w);
+    const nh = Number(shift.h);
+    if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nw) || !Number.isFinite(nh)) {
+      return false;
+    }
+    const win = this.windows.find((w) => w.id === id);
+    if (!win) return false;
+    const oldX = win.x;
+    const oldY = win.y;
+    const oldW = win.w;
+    win.x = nx;
+    win.y = ny;
+    win.w = nw;
+    win.h = nh;
+
+    // 同步平移对应 occluder 矩形，避免拖动中旧遮挡残影裁掉小花
+    const targetZ = win.zOrder ?? 0;
+    for (const o of this.occluders) {
+      if ((o.zOrder ?? -1) === targetZ && Math.abs(o.x - oldX) <= 2 && Math.abs(o.y - oldY) <= 2) {
+        o.x = nx;
+        o.y = ny;
+        o.w = nw;
+        o.h = nh;
+        break;
+      }
+    }
+
+    const dx = nx - oldX;
+    const dy = ny - oldY;
+    this._windowDragUntil = this.t + 0.35;
+
+    if (this.targetWin && this.targetWin.id === id) {
+      if (!this._isEligibleWindow(win)) {
+        // 被拖到屏顶最大化/贴顶区时立即回落到底栏，绝不侵入关闭按钮
+        this.targetWin = null;
+        this.targetId = null;
+        if (!this.cat.dragging && !this.cat.falling && !this.cat.climbPhase) {
+          this.cat.y = this.getFloorY();
+          this.cat.x = clamp(this.cat.x, 60, this.screenW - 60);
+        }
+        return true;
+      }
+      this.targetWin = win;
+      const g = this._ensureGarden(win);
+      if (Math.abs(nw - oldW) > 4) {
+        g.width = nw;
+        this._layoutGarden(g, nw);
+      }
+      if (!this.cat.dragging && !this.cat.falling && !this.cat.climbPhase) {
+        const band = this.getLedgeBand(win);
+        this.cat.x = clamp(this.cat.x + dx, band.catMinX, band.catMaxX);
+        this.cat.y = band.y;
+        if (this.cat.job && Number.isFinite(this.cat.job.targetX)) {
+          this.cat.job.targetX = clamp(this.cat.job.targetX + dx, band.catMinX, band.catMaxX);
+        }
+      }
+      for (const b of this.butterflies) {
+        b.hx += dx;
+        b.hy += dy;
+        b.px += dx;
+        b.py += dy;
+      }
+      return true;
+    }
+
+    // 若原本因贴顶落到底栏的窗口被拖离顶边，立即吸附回该窗口顶沿
+    if (!this.targetWin && this._isEligibleWindow(win)) {
+      this.targetWin = win;
+      this.targetId = win.id;
+      const g = this._ensureGarden(win);
+      if (Math.abs(g.width - nw) > 4) {
+        g.width = nw;
+        this._layoutGarden(g, nw);
+      }
+      if (!this.cat.dragging && !this.cat.falling && !this.cat.climbPhase) {
+        const band = this.getLedgeBand(win);
+        this.cat.x = clamp(this.cat.x, band.catMinX, band.catMaxX);
+        this.cat.y = band.y;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  _isTopFlushOrMaximized(w) {
+    if (!w) return false;
+    if (w.y < this.workAreaTop + MIN_WINDOW_LEDGE_HEADROOM) return true;
+    const workW = Math.max(200, this.screenW - Math.max(0, this.leftReserved) - Math.max(0, this.rightReserved));
+    const workH = Math.max(120, this.screenH - this.workAreaTop - Math.max(0, this.bottomReserved));
+    if (w.w >= workW * 0.94 && w.h >= workH * 0.90) return true;
+    return false;
+  }
+
+  _isLedgeOccluded(w) {
+    if (!w) return false;
+    const targetZ = w.zOrder ?? 0;
+    const x0 = w.x + 24;
+    const x1 = w.x + w.w - 24;
+    if (x1 <= x0 + 60) return true;
+    const probeY = w.y - 14;
+    const intervals = [];
+    for (const o of this.occluders) {
+      if ((o.zOrder ?? 9999) >= targetZ) continue;
+      if (probeY < o.y || probeY > o.y + o.h) continue;
+      const lo = Math.max(x0, o.x);
+      const hi = Math.min(x1, o.x + o.w);
+      if (hi > lo) intervals.push([lo, hi]);
+    }
+    if (!intervals.length) return false;
+    intervals.sort((a, b) => a[0] - b[0]);
+    let covered = 0;
+    let curLo = intervals[0][0];
+    let curHi = intervals[0][1];
+    for (let i = 1; i < intervals.length; i++) {
+      if (intervals[i][0] <= curHi) {
+        curHi = Math.max(curHi, intervals[i][1]);
+      } else {
+        covered += curHi - curLo;
+        curLo = intervals[i][0];
+        curHi = intervals[i][1];
+      }
+    }
+    covered += curHi - curLo;
+    return covered / (x1 - x0) >= 0.72;
+  }
+
   _isEligibleWindow(w) {
     if (!w || !(w.w >= 220) || !(w.h >= 120)) return false;
-    // 窗口顶部需在屏幕可视区内（最大化窗口 y == workAreaTop 也允许，露出草坪带）
-    if (w.y < this.workAreaTop - 4 || w.y > this.screenH - 60) return false;
+    // 最大化/贴顶窗口没有上方留白，绝不下沉覆盖标题栏与关闭按钮；改为优雅落到桌面底栏/任务栏
+    if (this._isTopFlushOrMaximized(w)) return false;
+    if (w.y > this.screenH - 60) return false;
     if (w.x + w.w < 80 || w.x > this.screenW - 80) return false;
+    if (this._isLedgeOccluded(w)) return false;
     return true;
   }
 
@@ -398,13 +538,12 @@ export class WindowGardenerEngine {
         zOrder: 9999,
       };
     }
-    // 避开窗口圆角与右上角/左上角系统控制按钮
+    // 避开窗口圆角与角落边缘，严格生长在窗口顶沿之上，绝不下沉遮挡标题栏与最小化/最大化/关闭按钮
     const leftPad = Math.max(24, (win.cornerRadius || 10) + 14);
     const rightPad = Math.max(24, (win.cornerRadius || 10) + 14);
     const x0 = win.x + leftPad;
     const x1 = Math.max(x0 + 80, win.x + win.w - rightPad);
-    // 最大化贴顶窗口时，把草坪稍微下沉几像素露出花头
-    const topY = win.y <= this.workAreaTop + 10 ? this.workAreaTop + 18 : win.y;
+    const topY = win.y;
     const plantLeft = x0 + 18;
     const plantRight = Math.max(plantLeft + 60, x1 - 18);
     return {
@@ -763,7 +902,12 @@ export class WindowGardenerEngine {
   hitTestCat(px, py, pad = 6) {
     if (this.fullscreenActive) return false;
     const b = this.getCatBox();
-    return px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= b.y + b.h + pad;
+    let maxBottom = b.y + b.h + pad;
+    if (!this.cat.dragging && !this.cat.falling && !this.cat.climbPhase) {
+      const band = this.getLedgeBand();
+      maxBottom = Math.min(maxBottom, band.y - (band.isWindow ? 2 : 1));
+    }
+    return px >= b.x - pad && px <= b.x + b.w + pad && py >= b.y - pad && py <= maxBottom;
   }
 
   hitTestGarden(px, py) {
@@ -778,7 +922,9 @@ export class WindowGardenerEngine {
       }
     }
     const maxPlantH = Math.max(42, 48 * this.config.plantScale);
-    if (px < band.x0 - 8 || px > band.x1 + 8 || py < band.y - maxPlantH || py > band.y + 8) {
+    // 严格停留在窗口顶沿/任务栏顶沿之上，绝不向下侵入窗口标题栏或关闭按钮区域
+    const maxY = band.isWindow ? band.y - 3 : band.y - 2;
+    if (px < band.x0 || px > band.x1 || py < band.y - maxPlantH || py > maxY) {
       return null;
     }
     // 优先命中某朵具体花
@@ -787,7 +933,7 @@ export class WindowGardenerEngine {
     for (let i = 0; i < g.plants.length; i++) {
       const fx = this.plantWorldX(g, i);
       const d = Math.abs(px - fx);
-      if (d < bestDist && py >= band.y - maxPlantH && py <= band.y + 6) {
+      if (d < bestDist && py >= band.y - maxPlantH && py <= maxY) {
         bestDist = d;
         bestIdx = i;
       }
@@ -796,8 +942,9 @@ export class WindowGardenerEngine {
     if (bestIdx >= 0) {
       return { kind: "plant", index: bestIdx, plant: g.plants[bestIdx], u };
     }
-    // 否则命中草坪带（36px 隐形接鼠带）
-    if (py >= band.y - 36 && py <= band.y + 6) {
+    // 否则命中可见苔藓草坪带（贴合草坪高度，不向下溢出）
+    const lawnBandH = Math.max(14, this.getLawnHeightPx() + 4);
+    if (py >= band.y - lawnBandH && py <= maxY) {
       return { kind: "lawn", index: -1, u };
     }
     return null;
@@ -1578,6 +1725,7 @@ export class WindowGardenerEngine {
 
   getTargetFps() {
     if (this.fullscreenActive) return 0;
+    if (this.t < this._windowDragUntil) return 60;
     const c = this.cat;
     if (
       c.dragging ||

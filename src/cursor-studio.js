@@ -176,9 +176,24 @@ const gridFrameCache = new Map();
 /** @type {Map<string, Array<HTMLCanvasElement | null>>} */
 const heroFrameCache = new Map();
 
+function releaseCanvasMap(cache) {
+  for (const frames of cache.values()) {
+    if (!Array.isArray(frames)) continue;
+    for (const c of frames) {
+      if (c && typeof c === "object") {
+        try {
+          c.width = 0;
+          c.height = 0;
+        } catch {}
+      }
+    }
+  }
+  cache.clear();
+}
+
 function clearFrameCaches() {
-  gridFrameCache.clear();
-  heroFrameCache.clear();
+  releaseCanvasMap(gridFrameCache);
+  releaseCanvasMap(heroFrameCache);
 }
 
 function getCachedCursorFrame(cache, stateId, idx, sizePx) {
@@ -519,7 +534,7 @@ async function refreshStatus({ initial = false, explicit = false } = {}) {
     if (!status || !ownEntry(statusLabels, status.kind)) throw new Error();
     applyStatusSnapshot(status);
     if (initial && !urlPack && status.kind === "managed" && status.packId && status.packId !== activePack.id) {
-      void selectPack(status.packId);
+      await selectPack(status.packId);
     }
     if (explicit) setFeedback("已重新检测当前指针。", "ok");
   } catch {
@@ -782,73 +797,8 @@ recoveryCommit.addEventListener("click", commitRecoveryChoice);
 recoverySettings.addEventListener("click", openWindowsSettings);
 recoveryRecheck.addEventListener("click", () => refreshStatus({ explicit: true }));
 
-buildPackTabs();
-buildGrid();
-updatePackUi();
-updateSizeUi();
-selectPack(activePack.id);
-if (urlPack !== null && !getPackById(urlPack)) setFeedback("未知的鼠标指针主题", "err");
-
-let studioTimer = 0;
-let studioRaf = 0;
-
-function studioTick() {
-  studioTimer = 0;
-  studioRaf = 0;
-  if (document.hidden) return;
-  frameIdx = (frameIdx + 1) % activePack.frameCount;
-  renderAllCanvases();
-  scheduleStudioTick();
-}
-
-function scheduleStudioTick() {
-  clearTimeout(studioTimer);
-  cancelAnimationFrame(studioRaf);
-  studioTimer = 0;
-  studioRaf = 0;
-  if (document.hidden) return;
-  const interval = document.hasFocus() ? activePack.frameDurationMs : 320;
-  studioTimer = setTimeout(() => {
-    studioTimer = 0;
-    if (!document.hidden) studioRaf = requestAnimationFrame(studioTick);
-  }, interval);
-}
-
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    renderAllCanvases();
-    scheduleStudioTick();
-  }
-});
-window.addEventListener("focus", scheduleStudioTick);
-window.addEventListener("blur", scheduleStudioTick);
-scheduleStudioTick();
-
-if (invoke) {
-  void listen("cursor-theme-changed", queueStatusRead);
-  void listen("cursor-restore-failed", queueStatusRead);
-  void listen("cursor-studio-select-pack", (ev) => {
-    const payload = ev?.payload || {};
-    if (typeof payload.skin === "string" && payload.skin) preferredPetSkin = payload.skin;
-    if (typeof payload.pack === "string" && getPackById(payload.pack) && !busy) {
-      void selectPack(payload.pack);
-    }
-  });
-  window.addEventListener("focus", () => {
-    if (!windowsStudio() && !recheckAfterSettings) return;
-    recheckAfterSettings = false;
-    queueStatusRead();
-  });
-  void refreshStatus({ initial: true });
-} else {
-  statusPill.textContent = "浏览器预览";
-  updateControls();
-}
-
-// Desktop cursor trail settings (independent of the pack apply/restore controls).
-void mountCursorTrailControls(document.getElementById("cursor-trail-settings"), invoke);
-
 /* ── 与大设置中心共享壁纸、明暗主题、毛玻璃质感与无边框窗控 ─────── */
+let syncStudioTheme = () => {};
 (() => {
   const csApp = document.getElementById("cs-app");
   if (!csApp) return;
@@ -945,6 +895,7 @@ void mountCursorTrailControls(document.getElementById("cursor-trail-settings"), 
     applyStudioTheme();
   }
 
+  syncStudioTheme = applyStudioTheme;
   const curWin = () => window.__TAURI__?.window?.getCurrentWindow?.() || null;
   document.getElementById("cs-wp-prev")?.addEventListener("click", () => cycleStudioWallpaper(-1));
   document.getElementById("cs-wp-next")?.addEventListener("click", () => cycleStudioWallpaper(1));
@@ -971,5 +922,163 @@ void mountCursorTrailControls(document.getElementById("cursor-trail-settings"), 
     if (!e?.key || e.key === UI_PREFS_KEY || e.key === CUSTOM_WP_KEY) applyStudioTheme();
   });
   darkMedia?.addEventListener?.("change", applyStudioTheme);
+  // 首屏最先触发壁纸与主题装载，与指针渲染器并行解码
   applyStudioTheme();
 })();
+
+buildPackTabs();
+buildGrid();
+updatePackUi();
+updateSizeUi();
+const initialPackPromise = selectPack(activePack.id);
+if (urlPack !== null && !getPackById(urlPack)) setFeedback("未知的鼠标指针主题", "err");
+
+let studioTimer = 0;
+let studioRaf = 0;
+
+function studioTick() {
+  studioTimer = 0;
+  studioRaf = 0;
+  if (document.hidden) return;
+  frameIdx = (frameIdx + 1) % activePack.frameCount;
+  renderAllCanvases();
+  scheduleStudioTick();
+}
+
+function scheduleStudioTick() {
+  clearTimeout(studioTimer);
+  cancelAnimationFrame(studioRaf);
+  studioTimer = 0;
+  studioRaf = 0;
+  if (document.hidden) return;
+  const interval = document.hasFocus() ? activePack.frameDurationMs : 320;
+  studioTimer = setTimeout(() => {
+    studioTimer = 0;
+    if (!document.hidden) studioRaf = requestAnimationFrame(studioTick);
+  }, interval);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    // 窗口隐藏时立即释放约 25MB 离屏预览帧纹理，再次打开按需瞬时重绘（零画质损失）
+    clearFrameCaches();
+  } else {
+    syncStudioTheme();
+    renderAllCanvases();
+    scheduleStudioTick();
+  }
+});
+window.addEventListener("focus", () => {
+  syncStudioTheme();
+  scheduleStudioTick();
+});
+window.addEventListener("blur", scheduleStudioTick);
+scheduleStudioTick();
+
+let initialStatusPromise = Promise.resolve();
+if (invoke) {
+  void listen("cursor-theme-changed", queueStatusRead);
+  void listen("cursor-restore-failed", queueStatusRead);
+  void listen("cursor-studio-select-pack", (ev) => {
+    syncStudioTheme();
+    const payload = ev?.payload || {};
+    if (typeof payload.skin === "string" && payload.skin) preferredPetSkin = payload.skin;
+    if (typeof payload.pack === "string" && getPackById(payload.pack) && !busy) {
+      void selectPack(payload.pack);
+    }
+  });
+  window.addEventListener("focus", () => {
+    if (!windowsStudio() && !recheckAfterSettings) return;
+    recheckAfterSettings = false;
+    queueStatusRead();
+  });
+  initialStatusPromise = refreshStatus({ initial: true });
+} else {
+  statusPill.textContent = "浏览器预览";
+  updateControls();
+}
+
+// Desktop cursor trail settings (independent of the pack apply/restore controls).
+void mountCursorTrailControls(document.getElementById("cursor-trail-settings"), invoke);
+
+// 等待壁纸、Logo、初始指针包 17 态画布与状态就绪后再显窗，彻底消除空白闪烁
+function waitStudioImageReady(img, timeoutMs = 240) {
+  if (!img || img.hidden) return Promise.resolve();
+  const src = img.getAttribute?.("src") || img.src || "";
+  if (!src) return Promise.resolve();
+  if (img.complete && img.naturalWidth > 0) {
+    if (typeof img.decode === "function") {
+      return Promise.race([
+        img.decode().catch(() => {}),
+        new Promise((r) => setTimeout(r, timeoutMs)),
+      ]);
+    }
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      img.removeEventListener?.("load", onLoad);
+      img.removeEventListener?.("error", finish);
+      resolve();
+    };
+    const onLoad = () => {
+      if (typeof img.decode === "function") {
+        Promise.race([
+          img.decode().catch(() => {}),
+          new Promise((r) => setTimeout(r, 120)),
+        ]).then(finish);
+      } else {
+        finish();
+      }
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    img.addEventListener?.("load", onLoad, { once: true });
+    img.addEventListener?.("error", finish, { once: true });
+  });
+}
+
+function flushStudioFirstPaint(timeoutMs = 36) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    requestAnimationFrame(() => requestAnimationFrame(finish));
+  });
+}
+
+const studioDesktopWin = window.__TAURI__?.window?.getCurrentWindow?.() || null;
+if (studioDesktopWin) {
+  void (async () => {
+    try {
+      await Promise.race([
+        Promise.all([
+          initialPackPromise,
+          Promise.race([initialStatusPromise, new Promise((r) => setTimeout(r, 180))]),
+          waitStudioImageReady(document.getElementById("cs-wp-img"), 240),
+          waitStudioImageReady(document.getElementById("cs-brand-logo"), 180),
+        ]),
+        new Promise((r) => setTimeout(r, 420)),
+      ]);
+      await flushStudioFirstPaint(36);
+    } finally {
+      if (invoke) {
+        invoke("reveal_cursor_studio").catch(() => {
+          studioDesktopWin.show?.().catch(() => {});
+          studioDesktopWin.setFocus?.().catch(() => {});
+        });
+      } else {
+        studioDesktopWin.show?.().catch(() => {});
+        studioDesktopWin.setFocus?.().catch(() => {});
+      }
+    }
+  })();
+}

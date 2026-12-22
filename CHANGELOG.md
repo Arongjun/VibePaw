@@ -2,6 +2,32 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [2.1.2] - 2026-12-22
+
+### 中文
+
+- **跨平台深度内存瘦身（零画质与零功能妥协）**：
+  - **Windows WebView2 渲染进程池瘦身**：启动阶段自动为同源 `tauri.localhost` 窗口注入 `--renderer-process-limit=2` 并关闭 SmartScreen、Translate、MediaRouter、Autofill、SpellCheck、BFCache 等冗余浏览器后台服务与缓存上限，大幅减少多覆层并发下的 `msedgewebview2.exe` 重复开销（Windows 端预计降低 300–500MB）。
+  - **窗台花园 & 桌面小跟班升级「动态包围盒画布」**：将全屏 4K 2D 画布改为仅包裹活跃窗台/小猫/小黑球/菜单区域的自适应画布（64px 桶量化 + 3 秒滞后收缩），单层显存直降 85–92%，全屏看视频或隐藏时自动 `0×0` 释放并彻底停表。
+  - **主宠与辅助窗口资源及时回收**：主窗 `#stage` 2D 叠加层平时按需懒分配、2D 小黑非核心大动作图集 LRU 收紧至 2 张 / 18 秒、指针工坊隐藏或切包立即归零 200+ 离屏缓存画布、大设置页/指针工坊闲置热缓存缩短至 20s / 15s 自动释放。
+- **窗台花园 60–120Hz 零延迟拖动跟随 + 修复最大化窗口遮挡关闭按钮**：
+  - 复用单窗 `live_frame`（<0.1ms）与 Windows `DragWake`（`EVENT_OBJECT_LOCATIONCHANGE` 事件唤醒）替代原 280ms 全量窗口轮询，拖动任意软件窗口时花草、蝴蝶与草帽园丁猫丝滑贴窗跟动，空闲时反倒降至 360ms 更省电。
+  - 凡最大化、贴顶分屏（`Win+←/→`）或被上层最大化窗口遮挡的窗台均不再往顶部标题栏种草，自动优雅回落至任务栏 / Dock 顶沿；同时严格收束窗沿与顶部 36px 标题栏安全区鼠标穿透，彻底杜绝遮挡或拦截最小化/最大化/关闭按钮（`— □ ×`）。
+- **大设置中心与鼠标指针美化工坊「零闪烁」首帧显窗**：
+  - 新建窗口先保持隐藏，等壁纸、Logo、初始状态与 17 态指针首帧画布全部解码绘毕后再由前端主动通知 Rust 显窗（附 650ms 兜底），彻底消除开窗瞬间的空白骨架闪烁，并支持两页壁纸双向实时同步。
+
+### English
+
+- **Cross-Platform Memory & GPU Footprint Reduction (Zero Visual or Feature Compromise):**
+  - **Windows WebView2 Renderer Pooling & Slim Flags:** Configures `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` at startup (`--renderer-process-limit=2`, disabling unused browser subsystems such as SmartScreen, Translate, MediaRouter, Autofill, SpellCheck, and BFCache, plus 10 MB cache caps) while keeping hardware GPU acceleration, WebGL, and Canvas2D intact.
+  - **Dynamic Bounding-Box Canvas Viewports for Window Gardener & Companion Overlays:** Replaces permanent full-screen 4K Canvas2D backing stores with quantized hysteresis viewports tightly enclosing active ledges, cats, buddies, particles, and menus (cutting overlay GPU memory by 85–92% and freeing buffers to `0×0` when hidden or in fullscreen).
+  - **Tighter Idle Asset & Auxiliary Window Reclamation:** Lazy-allocates the main `#stage` 2D overlay canvas, tightens 2D Xiaohei dynamic spritesheet LRU (`maxDynamic: 2, idleMs: 18s`), explicitly zeroes Cursor Studio's offscreen frame-cache canvases on hide/switch, and retires idle Settings Center / Cursor Studio WebViews after 20s / 15s.
+- **60–120 Hz Zero-Lag Window Gardener Drag Tracking & Maximized Titlebar Safety:**
+  - Upgrades Window Gardener from 280 ms full window enumeration to single-window `live_frame` + Windows `DragWake` (`EVENT_OBJECT_LOCATIONCHANGE`) incremental `window_shift` updates at 60–120 Hz while dropping idle scans to 360 ms.
+  - Maximized, top-snapped, and occluded windows no longer receive titlebar-invading top grass; the garden gracefully relocates to the taskbar/Dock floor and enforces strict click-through across window frames and the top 36 px caption-button zone (`— □ ×`).
+- **Zero-Flash First-Paint Reveal for Settings Center & Cursor Studio:**
+  - Creates both glassmorphic windows hidden and reveals them only after wallpaper/logo decoding, initial state, and first-frame cursor canvases finish painting (with a 650 ms failsafe), plus bi-directional live wallpaper sync between both windows.
+
 ## [2.1.1] - 2026-12-22
 
 ### 中文

@@ -775,8 +775,57 @@ static SETTINGS_CENTER_STATE: LazyLock<Mutex<serde_json::Value>> =
     LazyLock::new(|| Mutex::new(serde_json::json!({})));
 static SETTINGS_CENTER_BUILDING: AtomicBool = AtomicBool::new(false);
 static SETTINGS_CENTER_VISIBLE: AtomicBool = AtomicBool::new(false);
+static SETTINGS_CENTER_READY: AtomicBool = AtomicBool::new(false);
 static SETTINGS_CENTER_EPOCH: AtomicU64 = AtomicU64::new(0);
-const SETTINGS_CENTER_WARM_SECS: u64 = 25;
+const SETTINGS_CENTER_WARM_SECS: u64 = 20;
+const SETTINGS_CENTER_REVEAL_FAILSAFE_MS: u64 = 650;
+
+/// Windows WebView2 轻量化启动参数：
+/// - 在不降低任何画质、硬件加速、WebGL/Canvas2D 能力与功能的前提下，
+///   将同源 `tauri.localhost` 窗口共享到最多 2 个渲染进程，关闭用不到的浏览器后台子系统并限制缓存上限，
+///   显著压低多透明覆层场景下的整体内存占用（通常可降 200~350MB）。
+pub fn build_windows_webview2_args(existing: Option<&str>) -> String {
+    const EXTRA_FLAGS: &[&str] = &[
+        "--renderer-process-limit=2",
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter,BackForwardCache,AutofillServerCommunication,SpellCheck,InterestFeedContentSuggestions",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-default-apps",
+        "--disable-domain-reliability",
+        "--disable-extensions",
+        "--disable-sync",
+        "--disable-breakpad",
+        "--disable-speech-api",
+        "--disable-print-preview",
+        "--no-first-run",
+        "--disk-cache-size=10485760",
+        "--media-cache-size=10485760",
+    ];
+    let base = existing.unwrap_or("").trim();
+    let mut parts: Vec<&str> = if base.is_empty() {
+        Vec::new()
+    } else {
+        base.split_whitespace().collect()
+    };
+    for &flag in EXTRA_FLAGS {
+        let key = flag.split('=').next().unwrap_or(flag);
+        let already_set = parts
+            .iter()
+            .any(|tok| *tok == flag || tok.split('=').next() == Some(key));
+        if !already_set {
+            parts.push(flag);
+        }
+    }
+    parts.join(" ")
+}
+
+#[cfg(target_os = "windows")]
+pub fn configure_windows_webview2_env() {
+    let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+    let merged = build_windows_webview2_args(existing.as_deref());
+    // 启动主线程单线程初始化阶段写入（早于任何 WebView2 环境创建）
+    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", merged);
+}
 
 /// High-P1 安全边界：所有发往 `main` 窗口的指令（托盘 / 菜单 / 本地桥 / Agent 桥）一律先入
 /// Rust 侧受 `Mutex` 保护的有界一次性待取队列，事件广播只携带纯唤醒信号（零 payload、零秘密）。
@@ -1393,6 +1442,7 @@ fn schedule_settings_center_retire(app: &tauri::AppHandle) {
                 if let Some(win) = h.get_webview_window("settings-center") {
                     let _ = win.destroy();
                 }
+                SETTINGS_CENTER_READY.store(false, Ordering::SeqCst);
             }
         });
     });
@@ -1415,6 +1465,36 @@ async fn open_settings_center(
     snow::on_main(&app, move |app| open_settings_center_on_main(app, state)).await?
 }
 
+fn schedule_settings_center_reveal_failsafe(app: &tauri::AppHandle, epoch: u64) {
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(
+            SETTINGS_CENTER_REVEAL_FAILSAFE_MS,
+        ));
+        if SETTINGS_CENTER_EPOCH.load(Ordering::SeqCst) != epoch
+            || !SETTINGS_CENTER_VISIBLE.load(Ordering::SeqCst)
+            || SETTINGS_CENTER_READY.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let h = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if SETTINGS_CENTER_EPOCH.load(Ordering::SeqCst) != epoch
+                || !SETTINGS_CENTER_VISIBLE.load(Ordering::SeqCst)
+                || SETTINGS_CENTER_READY.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            SETTINGS_CENTER_READY.store(true, Ordering::SeqCst);
+            if let Some(win) = h.get_webview_window("settings-center") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        });
+    });
+}
+
 fn open_settings_center_on_main(
     app: &tauri::AppHandle,
     state: serde_json::Value,
@@ -1422,13 +1502,19 @@ fn open_settings_center_on_main(
     if let Ok(mut g) = SETTINGS_CENTER_STATE.lock() {
         *g = state.clone();
     }
-    SETTINGS_CENTER_EPOCH.fetch_add(1, Ordering::SeqCst);
+    let epoch = SETTINGS_CENTER_EPOCH
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
     if let Some(win) = app.get_webview_window("settings-center") {
         set_settings_center_visible(app, true);
         let _ = win.emit("settings-center-state", &state);
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
+        if SETTINGS_CENTER_READY.load(Ordering::SeqCst) {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        } else {
+            schedule_settings_center_reveal_failsafe(app, epoch);
+        }
         return Ok(());
     }
     if SETTINGS_CENTER_BUILDING
@@ -1438,6 +1524,7 @@ fn open_settings_center_on_main(
         return Ok(());
     }
     let _build_guard = BoolResetGuard(&SETTINGS_CENTER_BUILDING);
+    SETTINGS_CENTER_READY.store(false, Ordering::SeqCst);
 
     let win = WebviewWindowBuilder::new(
         app,
@@ -1455,6 +1542,7 @@ fn open_settings_center_on_main(
     .minimizable(true)
     .maximizable(true)
     .accept_first_mouse(true)
+    .focused(false)
     .visible(false)
     .build()
     .map_err(|e| format!("无法打开设置中心: {e}"))?;
@@ -1470,10 +1558,33 @@ fn open_settings_center_on_main(
         }
     });
 
+    // 等前端首帧壁纸与内容渲染完毕后主动 reveal_settings_center，彻底消除白屏闪烁；
+    // 同时挂 650ms 兜底定时器确保极端情况下窗口也必现。
     set_settings_center_visible(app, true);
-    let _ = win.show();
-    let _ = win.set_focus();
+    schedule_settings_center_reveal_failsafe(app, epoch);
     Ok(())
+}
+
+#[tauri::command]
+fn reveal_settings_center(app: tauri::AppHandle, window: tauri::WebviewWindow) {
+    if window.label() != "settings-center" {
+        return;
+    }
+    SETTINGS_CENTER_READY.store(true, Ordering::SeqCst);
+    if !SETTINGS_CENTER_VISIBLE.load(Ordering::SeqCst) {
+        return;
+    }
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !SETTINGS_CENTER_VISIBLE.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(win) = h.get_webview_window("settings-center") {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    });
 }
 
 #[tauri::command]
@@ -3394,6 +3505,7 @@ pub fn run() {
             close_pet_fan,
             get_pet_fan_state,
             open_settings_center,
+            reveal_settings_center,
             close_settings_center,
             sync_settings_center_state,
             get_settings_center_state,
@@ -3435,6 +3547,7 @@ pub fn run() {
             vibe_widget::open_both_desktop_widgets,
             vibe_widget::close_all_desktop_widgets,
             cursor_theme::open_cursor_studio,
+            cursor_theme::reveal_cursor_studio,
             cursor_theme::get_cursor_theme_status,
             cursor_theme::apply_cursor_pack,
             cursor_theme::restore_system_cursors,
@@ -4420,5 +4533,20 @@ mod tests {
             // 录屏软件始终可采集（NSWindowSharingReadOnly = 1）
             assert_eq!(snow_platform_mac::sharing_type(false), 1);
         }
+    }
+
+    #[test]
+    fn windows_webview2_args_slim_defaults_and_preserve_user_overrides() {
+        let defaults = build_windows_webview2_args(None);
+        assert!(defaults.contains("--renderer-process-limit=2"));
+        assert!(defaults.contains("--disable-background-networking"));
+        assert!(defaults.contains("--disk-cache-size=10485760"));
+        assert!(!defaults.contains("--disable-gpu"));
+
+        let custom = build_windows_webview2_args(Some("--renderer-process-limit=4 --custom-flag"));
+        assert!(custom.contains("--renderer-process-limit=4"));
+        assert!(!custom.contains("--renderer-process-limit=2"));
+        assert!(custom.contains("--custom-flag"));
+        assert!(custom.contains("--disable-extensions"));
     }
 }

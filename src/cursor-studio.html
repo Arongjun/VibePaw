@@ -11,7 +11,7 @@
   <div id="cs-app" class="cs-window" data-theme="light">
     <!-- 全幅壁纸底层（与大设置中心共享壁纸、明暗主题与毛玻璃质感） -->
     <div class="cs-wallpaper-layer" id="cs-wallpaper-layer" aria-hidden="true">
-      <img id="cs-wp-img" class="cs-wp-img" alt="" draggable="false" />
+      <img id="cs-wp-img" class="cs-wp-img" alt="" draggable="false" decoding="sync" fetchpriority="high" />
       <div class="cs-wp-scrim"></div>
     </div>
 
@@ -19,7 +19,7 @@
     <header class="cs-topbar" data-tauri-drag-region>
       <div class="cs-title-pill" data-tauri-drag-region>
         <div class="cs-brand-orb" data-tauri-drag-region>
-          <img class="cs-logo" src="logo.png" width="24" height="24" alt="VibePaw" draggable="false" />
+          <img id="cs-brand-logo" class="cs-logo" src="logo.png" width="24" height="24" alt="VibePaw" draggable="false" decoding="sync" fetchpriority="high" />
         </div>
         <div class="cs-title-meta" data-tauri-drag-region>
           <strong class="cs-window-title" data-tauri-drag-region>鼠标指针美化工坊</strong>

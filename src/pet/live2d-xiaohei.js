@@ -965,10 +965,10 @@ export function createXiaoheiLive(canvas, opts = {}) {
       annoy = Math.max(0, annoy - dt * 0.9);
       strike = Math.max(0, strike - dt * 1.6);
 
-      // 定期回收闲置超过 45 秒的非核心大动作图集，零画质损失降低 150~220MB 显存占用
-      if (now - lastEvictAt > 5000) {
+      // 定期回收闲置超过 18 秒的非核心大动作图集（最多保留最近 2 张），零画质损失显著压低显存与内存
+      if (now - lastEvictAt > 4000) {
         lastEvictAt = now;
-        pack.evictIdle({ maxDynamic: 4, idleMs: 45000, now });
+        pack.evictIdle({ maxDynamic: 2, idleMs: 18000, now });
       }
 
       // 首次加载完成且启用出场动画时自动播划水 360° 前空翻出场；若首次安装正在后台同步高清包，超 1.4s 则平滑坐稳不打断后续输入

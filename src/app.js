@@ -290,7 +290,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "2.1.1",
+  appVersion: "2.1.2",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -413,20 +413,45 @@ const clampNum = (v, a, b) => Math.max(a, Math.min(b, v));
 const easeDt = (dt, k) => 1 - Math.exp(-dt * k);
 
 /* ---------------- 尺寸 ---------------- */
+let stageHad2d = false;
+let stage2dCssW = BASE_W;
+let stage2dCssH = BASE_H;
+let stage2dDpr = 1;
+
+function ensureStage2dBacking() {
+  const targetW = Math.max(1, Math.round(stage2dCssW * stage2dDpr));
+  const targetH = Math.max(1, Math.round(stage2dCssH * stage2dDpr));
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  canvas.style.width = stage2dCssW + "px";
+  canvas.style.height = stage2dCssH + "px";
+}
+
+function releaseStage2dBacking() {
+  if (canvas.width !== 1 || canvas.height !== 1) {
+    canvas.width = 1;
+    canvas.height = 1;
+  }
+}
+
 function fit() {
   const w = window.innerWidth || document.documentElement.clientWidth || BASE_W;
   const h = window.innerHeight || document.documentElement.clientHeight || BASE_H;
   if (!w || !h) return;
   const maxDpr = document.documentElement.dataset.perf === "low" ? (w <= 380 ? 2 : 1.5) : 2;
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-  const targetW = Math.round(w * dpr);
-  const targetH = Math.round(h * dpr);
-  if (canvas.width !== targetW || canvas.height !== targetH) {
-    canvas.width = targetW;
-    canvas.height = targetH;
+  stage2dCssW = w;
+  stage2dCssH = h;
+  stage2dDpr = dpr;
+  if (stageHad2d || !(live && SKIN().live3d)) {
+    ensureStage2dBacking();
+  } else {
+    releaseStage2dBacking();
+    canvas.style.width = w + "px";
+    canvas.style.height = h + "px";
   }
-  canvas.style.width = w + "px";
-  canvas.style.height = h + "px";
   const layout = computeStageLayout(w, h, T ? S.uiScaleTarget : null);
   S.uiScale = layout.scale;
   S.offX = Math.round(layout.offX);
@@ -4673,7 +4698,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.1"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.2"}）`;
   return null;
 }
 
@@ -6045,7 +6070,7 @@ function buildMenuStateSnapshot() {
   const activeProfile = getSkinProfile(activeKey);
   const activeSkinName = S.activeCustomPet?.name || SKIN().name || "水豚噜噜";
   return {
-    appVersion: S.appVersion || "2.1.1",
+    appVersion: S.appVersion || "2.1.2",
     skin: SKIN().id,
     skinName: activeSkinName,
     buddyName: activeProfile.buddyName,
@@ -6322,7 +6347,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "2.1.1"}`;
+    verEl.textContent = `v${S.appVersion || "2.1.2"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -7373,7 +7398,6 @@ function applyTransform() {
   ctx.scale(S.uiScale || 1, S.uiScale || 1);
 }
 
-let stageHad2d = false;
 let peekClipCanvas = null, peekClipViewport = null;
 function render(aiArg = null, frameNowArg = null) {
   const skin = SKIN();
@@ -7516,6 +7540,7 @@ function render(aiArg = null, frameNowArg = null) {
     // 仅在需要画爱心/星光/气鼓鼓粒子/舞台特效/AI提示/护盾/贴边阴影或调试文字时触碰 2D canvas，减少每帧双层合成开销
     if (S.hearts.length || S.stars.length || S.puffs.length || hasStageFxOverlay || showAnger || showShield || showAiWait || showPeekEdge || window.__DBG) {
       stageHad2d = true;
+      ensureStage2dBacking();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       applyTransform();
@@ -7539,18 +7564,14 @@ function render(aiArg = null, frameNowArg = null) {
       }
     } else if (stageHad2d) {
       stageHad2d = false;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      applyTransform();
+      releaseStage2dBacking();
     }
     return;
   }
   if (canvas3d) canvas3d.hidden = true;
   if (stageHad2d) {
     stageHad2d = false;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    applyTransform();
+    releaseStage2dBacking();
   }
 }
 async function syncObsSkin(config) {
@@ -7809,7 +7830,7 @@ async function start() {
     if (!isObsMode && !S.autostartSilent && S.entranceMode !== "off" && SKIN().id !== "xiaohei2d") {
       setTimeout(() => triggerUniversalPetAction("entrance"), 160);
     }
-    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.1"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.2"; updateMenuState(); }).catch(() => {});
     initPresence();
     invoke("get_agent_api_status")
       .then((st) => {
@@ -7946,6 +7967,7 @@ async function maybeDebugShot() {
 
 start()
   .catch((err) => {
+    ensureStage2dBacking();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);

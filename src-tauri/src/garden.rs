@@ -12,12 +12,12 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::safe_fs;
-use crate::snow::{self, BoundDisplay, PlatformSample};
+use crate::snow::{self, BoundDisplay, Foreground, PlatformSample};
 #[cfg(target_os = "macos")]
 use crate::snow_platform_mac as native;
 #[cfg(target_os = "windows")]
@@ -26,7 +26,10 @@ use crate::snow_platform_win as native;
 pub(crate) const OVERLAY_LABEL: &str = "garden-overlay";
 const CONFIG_FILE: &str = "garden.json";
 const CONFIG_LIMIT: usize = 16 * 1024;
-const POLL_INTERVAL: Duration = Duration::from_millis(280);
+const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(360);
+const IDLE_WAKE_SLICE: Duration = Duration::from_millis(24);
+const DRAG_REFRESH: Duration = Duration::from_millis(12);
+const DRAG_FULL_SCAN_INTERVAL: Duration = Duration::from_millis(260);
 const POINTER_THROTTLE_NEAR_MS: u64 = 16;
 const POINTER_THROTTLE_FAR_MS: u64 = 45;
 const MAX_CUSTOM_FLOWERS: usize = 16;
@@ -495,6 +498,45 @@ fn configure_overlay_window_on_main(
     Ok(())
 }
 
+fn resolve_drag_target(sample: &PlatformSample) -> Option<(Foreground, (f64, f64, f64, f64))> {
+    let fg = sample.foreground;
+    let found = if fg.window != 0 {
+        sample.windows.iter().find(|w| w.id == fg.window)
+    } else if fg.pid != 0 {
+        sample
+            .windows
+            .iter()
+            .filter(|w| w.owner_pid == fg.pid)
+            .min_by_key(|w| w.z_order)
+    } else {
+        None
+    }
+    .or_else(|| sample.windows.iter().min_by_key(|w| w.z_order));
+    let w = found?;
+    if w.id == 0 || w.owner_pid == 0 {
+        return None;
+    }
+    Some((
+        Foreground {
+            pid: w.owner_pid,
+            window: w.id,
+        },
+        (w.x, w.y, w.w, w.h),
+    ))
+}
+
+fn rect_shifted(prev: Option<(f64, f64, f64, f64)>, next: (f64, f64, f64, f64)) -> bool {
+    match prev {
+        None => true,
+        Some((x, y, w, h)) => {
+            (x - next.0).abs() >= 0.5
+                || (y - next.1).abs() >= 0.5
+                || (w - next.2).abs() >= 0.5
+                || (h - next.3).abs() >= 0.5
+        }
+    }
+}
+
 pub async fn open_overlay(app: &AppHandle, state: &Arc<GardenState>) -> Result<(), String> {
     let prev_host = state.inner.lock().ok().and_then(|g| g.bound.clone());
     let host = snow::resolve_host(app, prev_host.as_ref())
@@ -559,73 +601,195 @@ pub async fn open_overlay(app: &AppHandle, state: &Arc<GardenState>) -> Result<(
         }
     }
 
+    let initial_target = resolve_drag_target(&sample);
     let poll_app = app.clone();
     let poll_state = Arc::clone(state);
     std::thread::spawn(move || {
         let mut last_surfaces_str = String::new();
+        let mut drag_target: Option<Foreground> = initial_target.map(|t| t.0);
+        let mut last_rect: Option<(f64, f64, f64, f64)> = initial_target.map(|t| t.1);
+        let mut last_full_scan = Instant::now();
+        let mut was_dragging = false;
+        #[cfg(target_os = "windows")]
+        let mut drag_wake = native::DragWake::default();
+
         loop {
-            std::thread::sleep(POLL_INTERVAL);
             if !poll_state.active_flag.load(Ordering::Acquire) {
                 break;
             }
-            let (cur_gen, prev_host) = match poll_state.inner.lock() {
-                Ok(g) => (g.generation, g.bound.clone()),
+            let started = Instant::now();
+            let (cur_gen, prev_host, cur_fs, cur_ch) = match poll_state.inner.lock() {
+                Ok(g) => (
+                    g.generation,
+                    g.bound.clone(),
+                    g.fullscreen_active,
+                    g.channel.clone(),
+                ),
                 Err(_) => break,
             };
             if cur_gen != generation {
                 break;
             }
-            let Some(host) = snow::resolve_host(&poll_app, prev_host.as_ref()) else {
-                continue;
+            let fg_now = native::foreground();
+            #[cfg(target_os = "windows")]
+            let active_drag_target: Option<Foreground> = if !cur_fs {
+                if fg_now.window != 0 && fg_now.pid != 0 && native::active_move_loop(fg_now) {
+                    Some(fg_now)
+                } else if let Some(t) = drag_target {
+                    if native::active_move_loop(t)
+                        || (crate::input::dock_primary_held() && fg_now.window == t.window)
+                    {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
             };
-            let host_changed = prev_host
-                .as_ref()
-                .map(|old| !snow::same_host(old, &host))
-                .unwrap_or(true);
-            if host_changed {
-                let h = poll_app.clone();
-                let next_host = host.clone();
-                let _ = poll_app.run_on_main_thread(move || {
-                    if let Some(win) = h.get_webview_window(OVERLAY_LABEL) {
-                        if let Ok(raw) = snow::native_handle(&win) {
-                            let _ = native::place_overlay(raw, &next_host);
+            #[cfg(not(target_os = "windows"))]
+            let active_drag_target: Option<Foreground> =
+                if !cur_fs && crate::input::dock_primary_held() {
+                    drag_target.filter(|t| fg_now.pid == 0 || fg_now.pid == t.pid)
+                } else {
+                    None
+                };
+
+            let target_switched = match (active_drag_target, drag_target) {
+                (Some(a), Some(b)) => a.window != b.window || a.pid != b.pid,
+                (Some(_), None) => true,
+                _ => false,
+            };
+
+            // 窗口拖动热路径：复用单窗口 live_frame（<0.1ms）+ Windows DragWake 事件唤醒，
+            // 实现 60~120Hz 丝滑零延迟跟随（无需每帧全量 EnumWindows / CGWindowList 扫描）
+            if let (Some(target), Some(host)) = (active_drag_target, prev_host.as_ref()) {
+                if !target_switched && last_full_scan.elapsed() < DRAG_FULL_SCAN_INTERVAL {
+                    if let Some(rect) = native::live_frame(host, fg_now, target) {
+                        let next_rect = (rect.x, rect.y, rect.w, rect.h);
+                        if rect_shifted(last_rect, next_rect) {
+                            last_rect = Some(next_rect);
+                            if let Some(ch) = cur_ch.as_ref() {
+                                let _ = ch.send(json!({
+                                    "type": "window_shift",
+                                    "payload": {
+                                        "id": target.window,
+                                        "x": rect.x,
+                                        "y": rect.y,
+                                        "w": rect.w,
+                                        "h": rect.h,
+                                    }
+                                }));
+                            }
+                        }
+                        was_dragging = true;
+                        #[cfg(target_os = "windows")]
+                        {
+                            if drag_wake.wait_until(Some(target), started + DRAG_REFRESH) {
+                                continue;
+                            }
+                        }
+                        std::thread::sleep(DRAG_REFRESH.saturating_sub(started.elapsed()));
+                        continue;
+                    }
+                }
+            }
+
+            let need_full_scan = was_dragging
+                || target_switched
+                || active_drag_target.is_some()
+                || last_full_scan.elapsed() >= IDLE_POLL_INTERVAL;
+
+            if need_full_scan {
+                let Some(host) = snow::resolve_host(&poll_app, prev_host.as_ref()) else {
+                    std::thread::sleep(IDLE_WAKE_SLICE);
+                    continue;
+                };
+                let host_changed = prev_host
+                    .as_ref()
+                    .map(|old| !snow::same_host(old, &host))
+                    .unwrap_or(true);
+                if host_changed {
+                    let h = poll_app.clone();
+                    let next_host = host.clone();
+                    let _ = poll_app.run_on_main_thread(move || {
+                        if let Some(win) = h.get_webview_window(OVERLAY_LABEL) {
+                            if let Ok(raw) = snow::native_handle(&win) {
+                                let _ = native::place_overlay(raw, &next_host);
+                            }
+                        }
+                    });
+                }
+                let sample = native::capture(&host);
+                crate::sync_fullscreen_from_sample(&poll_app, sample.fullscreen);
+                let avoid_fs = crate::hide_on_fullscreen_enabled();
+                let effective_fs = sample.fullscreen && avoid_fs;
+                let surfaces = surfaces_json(&host, &sample, effective_fs);
+                if let Some((t, r)) = resolve_drag_target(&sample) {
+                    drag_target = Some(t);
+                    last_rect = Some(r);
+                } else {
+                    drag_target = None;
+                    last_rect = None;
+                }
+                last_full_scan = Instant::now();
+                was_dragging = active_drag_target.is_some();
+
+                let mut fs_transition: Option<bool> = None;
+                let channel = if let Ok(mut g) = poll_state.inner.lock() {
+                    if g.generation != generation {
+                        break;
+                    }
+                    if effective_fs != g.fullscreen_active {
+                        fs_transition = Some(effective_fs);
+                        if effective_fs {
+                            g.hover_hit = false;
                         }
                     }
-                });
-            }
-            let sample = native::capture(&host);
-            crate::sync_fullscreen_from_sample(&poll_app, sample.fullscreen);
-            let avoid_fs = crate::hide_on_fullscreen_enabled();
-            let effective_fs = sample.fullscreen && avoid_fs;
-            let surfaces = surfaces_json(&host, &sample, effective_fs);
-
-            let mut fs_transition: Option<bool> = None;
-            let channel = if let Ok(mut g) = poll_state.inner.lock() {
-                if g.generation != generation {
+                    g.fullscreen_active = effective_fs;
+                    g.bound = Some(host.clone());
+                    g.last_surfaces = Some(surfaces.clone());
+                    g.channel.clone()
+                } else {
                     break;
+                };
+
+                if let Some(now_fs) = fs_transition {
+                    apply_overlay_visible_on_main(&poll_app, !now_fs, avoid_fs);
                 }
-                if effective_fs != g.fullscreen_active {
-                    fs_transition = Some(effective_fs);
-                    if effective_fs {
-                        g.hover_hit = false;
+                if let Some(ch) = channel {
+                    let serialized = surfaces.to_string();
+                    if serialized != last_surfaces_str {
+                        last_surfaces_str = serialized;
+                        let _ = ch.send(json!({ "type": "surfaces", "payload": surfaces }));
                     }
                 }
-                g.fullscreen_active = effective_fs;
-                g.bound = Some(host.clone());
-                g.last_surfaces = Some(surfaces.clone());
-                g.channel.clone()
-            } else {
-                break;
-            };
-
-            if let Some(now_fs) = fs_transition {
-                apply_overlay_visible_on_main(&poll_app, !now_fs, avoid_fs);
             }
-            if let Some(ch) = channel {
-                let serialized = surfaces.to_string();
-                if serialized != last_surfaces_str {
-                    last_surfaces_str = serialized;
-                    let _ = ch.send(json!({ "type": "surfaces", "payload": surfaces }));
+
+            if let Some(target) = active_drag_target {
+                #[cfg(target_os = "windows")]
+                {
+                    if drag_wake.wait_until(Some(target), started + DRAG_REFRESH) {
+                        continue;
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                let _ = target;
+                std::thread::sleep(DRAG_REFRESH.saturating_sub(started.elapsed()));
+            } else {
+                // 空闲低功耗分段浅睡：零系统调用轮询鼠标按下，一抓窗立即切入 12ms 热路径
+                let deadline = last_full_scan + IDLE_POLL_INTERVAL;
+                while Instant::now() < deadline {
+                    if !poll_state.active_flag.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if crate::input::dock_primary_held() {
+                        break;
+                    }
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(rem.min(IDLE_WAKE_SLICE));
                 }
             }
         }
@@ -1004,5 +1168,37 @@ mod tests {
         assert!(validate_action_name("water_now").is_ok());
         assert!(validate_action_name("work_water").is_ok());
         assert!(validate_action_name("evil_exec").is_err());
+    }
+
+    #[test]
+    fn garden_drag_target_resolution_and_shift_threshold() {
+        assert!(rect_shifted(None, (10.0, 20.0, 400.0, 300.0)));
+        assert!(!rect_shifted(
+            Some((10.0, 20.0, 400.0, 300.0)),
+            (10.2, 20.3, 400.0, 300.0)
+        ));
+        assert!(rect_shifted(
+            Some((10.0, 20.0, 400.0, 300.0)),
+            (11.0, 20.0, 400.0, 300.0)
+        ));
+
+        let mut sample = PlatformSample::default();
+        sample.foreground = Foreground {
+            pid: 42,
+            window: 9001,
+        };
+        sample.windows.push(crate::snow::SnowWindowDto {
+            id: 9001,
+            owner_pid: 42,
+            corner_radius: Some(10),
+            x: 200.0,
+            y: 120.0,
+            w: 640.0,
+            h: 480.0,
+            z_order: 0,
+        });
+        let (target, rect) = resolve_drag_target(&sample).expect("drag target");
+        assert_eq!(target, Foreground { pid: 42, window: 9001 });
+        assert_eq!(rect, (200.0, 120.0, 640.0, 480.0));
     }
 }

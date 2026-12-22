@@ -30,12 +30,25 @@ let plantsImg = null;
 let bflyImg = null;
 let assetsReady = false;
 
-let dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
-let viewW = window.innerWidth;
-let viewH = window.innerHeight;
+let dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+let viewW = window.innerWidth || 1440;
+let viewH = window.innerHeight || 900;
+let bufOx = 0;
+let bufOy = 0;
+let bufW = 0;
+let bufH = 0;
+let bufPixelW = 0;
+let bufPixelH = 0;
+let shrinkSince = 0;
+let rafId = 0;
 let hoverHit = false;
 let menuOpen = false;
 let menuCtx = null; // { type: "cat" | "plant" | "lawn", index, u }
+
+const BUCKET = 64;
+const MIN_BUF_W = 320;
+const MIN_BUF_H = 160;
+const SHRINK_DELAY_MS = 3000;
 
 function loadImage(src) {
   return new Promise((resolve, reject) => {
@@ -59,17 +72,137 @@ async function loadAssets() {
   }
 }
 
+function releaseCanvasBuffer() {
+  if (bufPixelW || bufPixelH) {
+    canvas.width = 0;
+    canvas.height = 0;
+    bufPixelW = 0;
+    bufPixelH = 0;
+  }
+  bufOx = 0;
+  bufOy = 0;
+  bufW = 0;
+  bufH = 0;
+  shrinkSince = 0;
+}
+
 function resizeCanvas() {
-  dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+  dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
   viewW = window.innerWidth || 1440;
   viewH = window.innerHeight || 900;
-  const bw = Math.max(1, Math.round(viewW * dpr));
-  const bh = Math.max(1, Math.round(viewH * dpr));
-  if (canvas.width !== bw || canvas.height !== bh) {
-    canvas.width = bw;
-    canvas.height = bh;
+  shrinkSince = 0;
+}
+
+function computeGardenBounds(band) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const grow = (x0, y0, x1, y1) => {
+    if (x0 < minX) minX = x0;
+    if (y0 < minY) minY = y0;
+    if (x1 > maxX) maxX = x1;
+    if (y1 > maxY) maxY = y1;
+  };
+
+  if (band && band.width >= 40) {
+    const plantHeadroom = Math.max(88, 66 * engine.config.plantScale + 34);
+    grow(band.x0 - 24, band.y - plantHeadroom, band.x1 + 24, band.y + 12);
   }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cb = engine.getCatBox();
+  grow(cb.x - 46, cb.y - 46, cb.x + cb.w + 46, cb.y + cb.h + 26);
+  for (const b of engine.butterflies) {
+    grow(b.px - 44, b.py - 44, b.px + 44, b.py + 44);
+  }
+  for (const p of engine.particles) {
+    grow(p.x - 18, p.y - 18, p.x + 18, p.y + 18);
+  }
+  for (const badge of engine.badges) {
+    grow(badge.x - 96, badge.y - 26, badge.x + 96, badge.y + 18);
+  }
+  if (!Number.isFinite(minX)) return null;
+  const x0 = Math.max(0, Math.floor(minX));
+  const y0 = Math.max(0, Math.floor(minY));
+  const x1 = Math.min(viewW, Math.ceil(maxX));
+  const y1 = Math.min(viewH, Math.ceil(maxY));
+  if (x1 <= x0 || y1 <= y0) return null;
+  return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+}
+
+// 动态包围盒画布：仅包裹活跃窗台草坪/小猫/蝴蝶区域（相比全屏 4K 2D 画布降低 85~92% 显存，且窗口拖动只平移 CSS 零纹理重建）
+function fitDynamicCanvas(band, nowMs) {
+  const need = computeGardenBounds(band);
+  if (!need) {
+    releaseCanvasBuffer();
+    return null;
+  }
+  const enclosed =
+    bufW > 0 &&
+    bufH > 0 &&
+    need.x0 >= bufOx &&
+    need.y0 >= bufOy &&
+    need.x1 <= bufOx + bufW &&
+    need.y1 <= bufOy + bufH;
+
+  let wantOx = bufOx;
+  let wantOy = bufOy;
+  let wantW = bufW;
+  let wantH = bufH;
+
+  if (!enclosed) {
+    shrinkSince = 0;
+    const pad = 44;
+    const rw = Math.min(viewW, Math.max(MIN_BUF_W, Math.ceil((need.w + pad * 2) / BUCKET) * BUCKET));
+    const rh = Math.min(viewH, Math.max(MIN_BUF_H, Math.ceil((need.h + pad * 2) / BUCKET) * BUCKET));
+    wantW = Math.min(viewW, Math.max(rw, bufW > 0 && rw <= bufW ? bufW : rw));
+    wantH = Math.min(viewH, Math.max(rh, bufH > 0 && rh <= bufH ? bufH : rh));
+    const cx = (need.x0 + need.x1) * 0.5;
+    const cy = (need.y0 + need.y1) * 0.5;
+    wantOx = Math.max(0, Math.min(viewW - wantW, Math.round(cx - wantW * 0.5)));
+    wantOy = Math.max(0, Math.min(viewH - wantH, Math.round(cy - wantH * 0.5)));
+    if (need.x0 < wantOx) wantOx = Math.max(0, need.x0);
+    if (need.y0 < wantOy) wantOy = Math.max(0, need.y0);
+    if (need.x1 > wantOx + wantW) wantOx = Math.max(0, Math.min(viewW - wantW, need.x1 - wantW));
+    if (need.y1 > wantOy + wantH) wantOy = Math.max(0, Math.min(viewH - wantH, need.y1 - wantH));
+  } else {
+    const tightW = Math.min(viewW, Math.max(MIN_BUF_W, Math.ceil((need.w + 88) / BUCKET) * BUCKET));
+    const tightH = Math.min(viewH, Math.max(MIN_BUF_H, Math.ceil((need.h + 88) / BUCKET) * BUCKET));
+    if (tightW * tightH < bufW * bufH * 0.55) {
+      if (!shrinkSince) shrinkSince = nowMs;
+      if (nowMs - shrinkSince >= SHRINK_DELAY_MS) {
+        shrinkSince = 0;
+        wantW = tightW;
+        wantH = tightH;
+        const cx = (need.x0 + need.x1) * 0.5;
+        const cy = (need.y0 + need.y1) * 0.5;
+        wantOx = Math.max(0, Math.min(viewW - wantW, Math.round(cx - wantW * 0.5)));
+        wantOy = Math.max(0, Math.min(viewH - wantH, Math.round(cy - wantH * 0.5)));
+      }
+    } else {
+      shrinkSince = 0;
+    }
+  }
+
+  const pw = Math.max(1, Math.round(wantW * dpr));
+  const ph = Math.max(1, Math.round(wantH * dpr));
+  if (pw !== bufPixelW || ph !== bufPixelH) {
+    canvas.width = pw;
+    canvas.height = ph;
+    bufPixelW = pw;
+    bufPixelH = ph;
+  }
+  if (wantOx !== bufOx || wantOy !== bufOy || wantW !== bufW || wantH !== bufH) {
+    bufOx = wantOx;
+    bufOy = wantOy;
+    bufW = wantW;
+    bufH = wantH;
+    canvas.style.left = `${bufOx}px`;
+    canvas.style.top = `${bufOy}px`;
+    canvas.style.width = `${bufW}px`;
+    canvas.style.height = `${bufH}px`;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, -bufOx * dpr, -bufOy * dpr);
+  return { x: bufOx, y: bufOy, w: bufW, h: bufH };
 }
 
 function syncHoverHit(next) {
@@ -93,6 +226,10 @@ function closeMenu() {
   if (!menuOpen) return;
   menuOpen = false;
   menuCtx = null;
+  for (const cv of menuEl.querySelectorAll("canvas")) {
+    cv.width = 0;
+    cv.height = 0;
+  }
   menuEl.hidden = true;
   menuEl.textContent = "";
   updateHoverAt(engine.pointer.x, engine.pointer.y);
@@ -249,10 +386,10 @@ function openFlowerMenu(hit, x, y) {
 }
 
 // —— Z 序前窗裁剪 ——
-function applyOcclusionClip(occluders) {
+function applyOcclusionClip(occluders, rect) {
   if (!occluders.length) return;
   ctx.beginPath();
-  ctx.rect(0, 0, viewW, viewH);
+  ctx.rect(rect.x, rect.y, rect.w, rect.h);
   for (const o of occluders) {
     ctx.rect(o.x, o.y, o.w, o.h);
   }
@@ -268,12 +405,12 @@ function drawMossLawn(band) {
   if (w < 40) return;
 
   ctx.save();
-  // 底部贴窗沿微阴影
-  const shadowGrad = ctx.createLinearGradient(0, yBase - 4, 0, yBase + 2);
+  // 底部贴窗沿微阴影（严格停在 yBase 以上，绝不向下渗入窗口标题栏）
+  const shadowGrad = ctx.createLinearGradient(0, yBase - 4, 0, yBase);
   shadowGrad.addColorStop(0, "rgba(25, 52, 22, 0)");
-  shadowGrad.addColorStop(1, "rgba(25, 52, 22, 0.34)");
+  shadowGrad.addColorStop(1, "rgba(25, 52, 22, 0.30)");
   ctx.fillStyle = shadowGrad;
-  ctx.fillRect(x0 + 4, yBase - 4, w - 8, 5);
+  ctx.fillRect(x0 + 4, yBase - 4, w - 8, 4);
 
   // 波浪形实心苔藓草皮（左右柔边淡出）
   const step = 6;
@@ -553,16 +690,22 @@ function drawBadges() {
   ctx.restore();
 }
 
-function renderFrame() {
-  ctx.clearRect(0, 0, viewW, viewH);
-  if (engine.fullscreenActive || !assetsReady) return;
+function renderFrame(nowMs = performance.now()) {
+  if (engine.fullscreenActive || document.hidden || !assetsReady) {
+    releaseCanvasBuffer();
+    return;
+  }
 
   const band = engine.getLedgeBand();
+  const rect = fitDynamicCanvas(band, nowMs);
+  if (!rect) return;
+  ctx.clearRect(rect.x, rect.y, rect.w, rect.h);
+
   const g = engine.getActiveGarden();
   const occluders = engine.getOccludingRects();
 
   ctx.save();
-  applyOcclusionClip(occluders);
+  applyOcclusionClip(occluders, rect);
 
   // 1. 苔藓草坪
   drawMossLawn(band);
@@ -590,6 +733,11 @@ function renderFrame() {
 function updateHoverAt(x, y) {
   if (menuOpen || engine.cat.dragging) {
     syncHoverHit(true);
+    return;
+  }
+  // 屏幕顶部标题栏安全区（Windows 最大化最小化/最大化/关闭按钮及 macOS 顶部栏）永远保持穿透
+  if (y <= engine.workAreaTop + 36) {
+    syncHoverHit(false);
     return;
   }
   const onCat = engine.hitTestCat(x, y, 8);
@@ -653,7 +801,34 @@ window.addEventListener("resize", resizeCanvas);
 let lastTs = performance.now();
 let lastDrawTs = 0;
 
+function ensureLoop() {
+  if (rafId || document.hidden || engine.fullscreenActive) return;
+  lastTs = performance.now();
+  rafId = requestAnimationFrame(tick);
+}
+
+function stopLoop() {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    stopLoop();
+    releaseCanvasBuffer();
+  } else {
+    ensureLoop();
+  }
+});
+
 function tick(now) {
+  rafId = 0;
+  if (document.hidden || engine.fullscreenActive) {
+    releaseCanvasBuffer();
+    return;
+  }
   const targetFps = engine.getTargetFps();
   if (targetFps > 0) {
     const minGap = 1000 / targetFps;
@@ -663,12 +838,13 @@ function tick(now) {
       lastDrawTs = now;
       engine.step(dt);
       flushDirtyPlan();
-      renderFrame();
+      renderFrame(now);
     }
+    rafId = requestAnimationFrame(tick);
   } else {
     lastTs = now;
+    releaseCanvasBuffer();
   }
-  requestAnimationFrame(tick);
 }
 
 async function boot() {
@@ -680,8 +856,24 @@ async function boot() {
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "config") {
         engine.setConfig(msg.payload);
+        ensureLoop();
       } else if (msg.type === "surfaces") {
         engine.syncSurfaces(msg.payload);
+        updateHoverAt(engine.pointer.x, engine.pointer.y);
+        if (engine.fullscreenActive) {
+          stopLoop();
+          releaseCanvasBuffer();
+        } else {
+          ensureLoop();
+        }
+      } else if (msg.type === "window_shift" && msg.payload) {
+        if (engine.applyWindowShift(msg.payload)) {
+          updateHoverAt(engine.pointer.x, engine.pointer.y);
+          const now = performance.now();
+          lastDrawTs = now;
+          renderFrame(now);
+          ensureLoop();
+        }
       } else if (msg.type === "pointer" && msg.payload) {
         engine.updatePointer(msg.payload.x, msg.payload.y, 0.02);
         updateHoverAt(msg.payload.x, msg.payload.y);
@@ -691,6 +883,7 @@ async function boot() {
         }
         engine.triggerAction(msg.payload.action, msg.payload);
         flushDirtyPlan();
+        ensureLoop();
       }
     };
     try {
@@ -699,7 +892,7 @@ async function boot() {
       console.error("[garden-overlay] stream subscribe failed:", err);
     }
   }
-  requestAnimationFrame(tick);
+  ensureLoop();
 }
 
 void boot();

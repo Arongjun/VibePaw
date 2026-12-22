@@ -173,6 +173,16 @@ test("拎绳拖拽、划水 360° 出场、散步奔跑、和弦砸键、全 15 
   assert.doesNotMatch(scJs, /\binnerHTML\b|\bouterHTML\b|\binsertAdjacentHTML\b/);
   assert.doesNotMatch(scJs, /\b(?:alert|confirm|prompt)\s*\(/);
   assert.deepEqual(scCap.windows, ["settings-center"]);
+
+  // 大设置页与指针工坊均采用「隐藏建窗 → 首屏渲染解码完成后显窗 + 兜底定时器」零闪烁机制
+  const libRs = fs.readFileSync(path.join(ROOT, "src-tauri/src/lib.rs"), "utf8");
+  const cursorRs = fs.readFileSync(path.join(ROOT, "src-tauri/src/cursor_theme.rs"), "utf8");
+  const csJs = fs.readFileSync(path.join(ROOT, "src/cursor-studio.js"), "utf8");
+  assert.match(libRs, /fn reveal_settings_center\b/);
+  assert.match(scJs, /invoke\("reveal_settings_center"\)/);
+  assert.match(cursorRs, /pub fn reveal_cursor_studio\b/);
+  assert.match(cursorRs, /\.visible\(false\)/);
+  assert.match(csJs, /invoke\("reveal_cursor_studio"\)/);
 });
 
 test("Sprite2DAssetPack LRU 自动回收非核心大图并保护常驻核心图", () => {

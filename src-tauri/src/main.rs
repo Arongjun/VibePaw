@@ -23,5 +23,7 @@ fn main() {
         vibepaw_lib::mcp::run_stdio();
         return;
     }
+    #[cfg(target_os = "windows")]
+    vibepaw_lib::configure_windows_webview2_env();
     vibepaw_lib::run()
 }

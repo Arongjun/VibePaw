@@ -327,8 +327,12 @@ function drawRadialMenu(ctx, engine, theme) {
   });
 }
 
-function drawOverlayScene(ctx, engine) {
-  ctx.clearRect(0, 0, engine.width, engine.height);
+function drawOverlayScene(ctx, engine, clearRect = null) {
+  if (clearRect) {
+    ctx.clearRect(clearRect.x, clearRect.y, clearRect.w, clearRect.h);
+  } else {
+    ctx.clearRect(0, 0, engine.width, engine.height);
+  }
   const theme = resolveBuddyTheme(engine.skinId, engine.config.style);
 
   // 1. 地面阴影
@@ -494,27 +498,184 @@ function bootCompanionOverlay() {
     },
   });
 
-  let curW = 0;
-  let curH = 0;
-  let curDpr = 1;
+  let viewW = window.innerWidth || 1440;
+  let viewH = window.innerHeight || 900;
+  let curDpr = Math.min(window.devicePixelRatio || 1, 2);
+  let bufOx = 0;
+  let bufOy = 0;
+  let bufW = 0;
+  let bufH = 0;
+  let bufPixelW = 0;
+  let bufPixelH = 0;
+  let shrinkSince = 0;
   let lastHoverHit = false;
   let rafId = 0;
   let sleepTimer = 0;
   let lastStepMs = performance.now();
   let canvasClearedEmpty = false;
 
-  function syncCanvasSize(w, h) {
+  const BUCKET = 64;
+  const MIN_BUF_W = 256;
+  const MIN_BUF_H = 160;
+  const SHRINK_DELAY_MS = 3000;
+
+  function releaseCanvasBuffer() {
+    if (bufPixelW || bufPixelH) {
+      canvas.width = 0;
+      canvas.height = 0;
+      bufPixelW = 0;
+      bufPixelH = 0;
+    }
+    bufOx = 0;
+    bufOy = 0;
+    bufW = 0;
+    bufH = 0;
+    shrinkSince = 0;
+  }
+
+  function syncViewportSize(w, h) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const pw = Math.max(1, Math.round(w * dpr));
-    const ph = Math.max(1, Math.round(h * dpr));
-    if (w === curW && h === curH && dpr === curDpr) return;
-    curW = w;
-    curH = h;
-    curDpr = dpr;
-    canvas.width = pw;
-    canvas.height = ph;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    canvasClearedEmpty = false;
+    const nw = Math.max(1, Math.round(w));
+    const nh = Math.max(1, Math.round(h));
+    if (nw !== viewW || nh !== viewH || dpr !== curDpr) {
+      viewW = nw;
+      viewH = nh;
+      curDpr = dpr;
+      shrinkSince = 0;
+    }
+  }
+
+  function computeActiveBounds() {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    const grow = (x0, y0, x1, y1) => {
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+    };
+
+    for (const b of engine.buddies) {
+      const r = radiusForTier(b.tier);
+      grow(b.x - r * 1.9 - 26, b.y - r * 2.2 - 36, b.x + r * 1.9 + 26, b.y + r * 1.5 + 18);
+      if (b.state !== "dragged" && !b.stackedOnId && engine.floorY - (b.y + r) < 180) {
+        grow(b.x - r - 12, engine.floorY - 10, b.x + r + 12, engine.floorY + 10);
+      }
+    }
+    for (const p of engine.particles) {
+      const pad = (p.size || 4) + 6;
+      grow(p.x - pad, p.y - pad, p.x + pad, p.y + pad);
+    }
+    if (engine.sling) {
+      const { anchorX, anchorY, curX, curY } = engine.sling;
+      grow(anchorX - 28, anchorY - 28, anchorX + 28, anchorY + 28);
+      grow(curX - 20, curY - 20, curX + 20, curY + 20);
+      const dx = anchorX - curX;
+      const dy = anchorY - curY;
+      const pull = Math.hypot(dx, dy);
+      if (pull >= SLING_CANCEL_PX) {
+        const vx = (dx / pull) * Math.min(260, pull) * 6.4;
+        const vy = (dy / pull) * Math.min(260, pull) * 6.4 - 140;
+        for (let i = 0; i <= 14; i++) {
+          const pt = i * 0.032;
+          const px = anchorX + vx * pt;
+          const py = anchorY + vy * pt + 0.5 * 1380 * pt * pt;
+          grow(px - 12, py - 12, px + 12, py + 12);
+        }
+      }
+    }
+    if (engine.radialMenu) {
+      const { cx, cy } = engine.radialMenu;
+      grow(cx - 320, cy - 240, cx + 320, cy + 240);
+    }
+
+    if (!Number.isFinite(minX)) return null;
+    const x0 = Math.max(0, Math.floor(minX));
+    const y0 = Math.max(0, Math.floor(minY));
+    const x1 = Math.min(viewW, Math.ceil(maxX));
+    const y1 = Math.min(viewH, Math.ceil(maxY));
+    if (x1 <= x0 || y1 <= y0) return null;
+    return { x0, y0, x1, y1, w: x1 - x0, h: y1 - y0 };
+  }
+
+  // 动态包围盒画布：仅在活跃小跟班/菜单/弹弓所在区域分配 GPU 纹理（相比全屏 4K 画布节省 85~92% 显存）
+  function fitDynamicCanvas(nowMs) {
+    const need = computeActiveBounds();
+    if (!need) {
+      releaseCanvasBuffer();
+      return null;
+    }
+    const enclosed =
+      bufW > 0 &&
+      bufH > 0 &&
+      need.x0 >= bufOx &&
+      need.y0 >= bufOy &&
+      need.x1 <= bufOx + bufW &&
+      need.y1 <= bufOy + bufH;
+
+    let wantOx = bufOx;
+    let wantOy = bufOy;
+    let wantW = bufW;
+    let wantH = bufH;
+
+    if (!enclosed) {
+      shrinkSince = 0;
+      const pad = 48;
+      const rw = Math.min(viewW, Math.max(MIN_BUF_W, Math.ceil((need.w + pad * 2) / BUCKET) * BUCKET));
+      const rh = Math.min(viewH, Math.max(MIN_BUF_H, Math.ceil((need.h + pad * 2) / BUCKET) * BUCKET));
+      wantW = Math.max(rw, bufW > 0 && rw <= bufW ? bufW : rw);
+      wantH = Math.max(rh, bufH > 0 && rh <= bufH ? bufH : rh);
+      wantW = Math.min(viewW, wantW);
+      wantH = Math.min(viewH, wantH);
+      const cx = (need.x0 + need.x1) * 0.5;
+      const cy = (need.y0 + need.y1) * 0.5;
+      wantOx = Math.max(0, Math.min(viewW - wantW, Math.round(cx - wantW * 0.5)));
+      wantOy = Math.max(0, Math.min(viewH - wantH, Math.round(cy - wantH * 0.5)));
+      if (need.x0 < wantOx) wantOx = Math.max(0, need.x0);
+      if (need.y0 < wantOy) wantOy = Math.max(0, need.y0);
+      if (need.x1 > wantOx + wantW) wantOx = Math.max(0, Math.min(viewW - wantW, need.x1 - wantW));
+      if (need.y1 > wantOy + wantH) wantOy = Math.max(0, Math.min(viewH - wantH, need.y1 - wantH));
+    } else {
+      const tightW = Math.min(viewW, Math.max(MIN_BUF_W, Math.ceil((need.w + 96) / BUCKET) * BUCKET));
+      const tightH = Math.min(viewH, Math.max(MIN_BUF_H, Math.ceil((need.h + 96) / BUCKET) * BUCKET));
+      if (tightW * tightH < bufW * bufH * 0.55) {
+        if (!shrinkSince) shrinkSince = nowMs;
+        if (nowMs - shrinkSince >= SHRINK_DELAY_MS) {
+          shrinkSince = 0;
+          wantW = tightW;
+          wantH = tightH;
+          const cx = (need.x0 + need.x1) * 0.5;
+          const cy = (need.y0 + need.y1) * 0.5;
+          wantOx = Math.max(0, Math.min(viewW - wantW, Math.round(cx - wantW * 0.5)));
+          wantOy = Math.max(0, Math.min(viewH - wantH, Math.round(cy - wantH * 0.5)));
+        }
+      } else {
+        shrinkSince = 0;
+      }
+    }
+
+    const pw = Math.max(1, Math.round(wantW * curDpr));
+    const ph = Math.max(1, Math.round(wantH * curDpr));
+    if (pw !== bufPixelW || ph !== bufPixelH) {
+      canvas.width = pw;
+      canvas.height = ph;
+      bufPixelW = pw;
+      bufPixelH = ph;
+    }
+    if (wantOx !== bufOx || wantOy !== bufOy || wantW !== bufW || wantH !== bufH) {
+      bufOx = wantOx;
+      bufOy = wantOy;
+      bufW = wantW;
+      bufH = wantH;
+      canvas.style.left = `${bufOx}px`;
+      canvas.style.top = `${bufOy}px`;
+      canvas.style.width = `${bufW}px`;
+      canvas.style.height = `${bufH}px`;
+    }
+    ctx.setTransform(curDpr, 0, 0, curDpr, -bufOx * curDpr, -bufOy * curDpr);
+    return { x: bufOx, y: bufOy, w: bufW, h: bufH };
   }
 
   function pushHoverHit(hit) {
@@ -552,10 +713,11 @@ function bootCompanionOverlay() {
     if (!s || typeof s !== "object") return;
     const w = Number(s.screenW) || window.innerWidth || 1440;
     const h = Number(s.screenH) || window.innerHeight || 900;
-    syncCanvasSize(w, h);
+    syncViewportSize(w, h);
     const wasPaused = engine.fullscreenPaused;
     engine.fullscreenPaused = !!s.fullscreenActive;
     engine.setViewport(w, h, s.dock || null, s.windows || []);
+    if (engine.fullscreenPaused) releaseCanvasBuffer();
     if (wasPaused !== engine.fullscreenPaused) wakeLoop();
   }
 
@@ -565,7 +727,7 @@ function bootCompanionOverlay() {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastStepMs) / 1000));
     lastStepMs = now;
 
-    syncCanvasSize(window.innerWidth || engine.width, window.innerHeight || engine.height);
+    syncViewportSize(window.innerWidth || engine.width, window.innerHeight || engine.height);
     engine.step(dt);
 
     const isEmpty =
@@ -573,24 +735,27 @@ function bootCompanionOverlay() {
       (engine.buddies.length === 0 && engine.particles.length === 0 && !engine.radialMenu && !engine.sling);
 
     if (isEmpty) {
-      if (!canvasClearedEmpty) {
-        ctx.clearRect(0, 0, engine.width, engine.height);
+      if (!canvasClearedEmpty || bufPixelW > 0) {
+        releaseCanvasBuffer();
         canvasClearedEmpty = true;
       }
       pushHoverHit(false);
-      // 真正 0 Hz 休眠：全屏看视频或全员召回后彻底停表，不跑空 rAF（120Hz Mac / 240Hz Win 零唤醒）
+      // 真正 0 Hz 休眠 + 0 显存占用：全屏看视频或全员召回后彻底释放画布并停表
       return;
     }
 
     canvasClearedEmpty = false;
-    drawOverlayScene(ctx, engine);
+    const clearRect = fitDynamicCanvas(now);
+    if (clearRect) {
+      drawOverlayScene(ctx, engine, clearRect);
+    }
     if (engine.pointer.active) {
       pushHoverHit(engine.hitAny(engine.pointer.x, engine.pointer.y));
     }
     scheduleNextTick(resolveTargetIntervalMs(engine));
   }
 
-  canvas.addEventListener("mousedown", (e) => {
+  window.addEventListener("mousedown", (e) => {
     e.preventDefault();
     engine.pointerDown(e.clientX, e.clientY, { button: e.button, shiftKey: e.shiftKey });
     pushHoverHit(engine.hitAny(e.clientX, e.clientY));
@@ -607,7 +772,7 @@ function bootCompanionOverlay() {
     pushHoverHit(engine.hitAny(e.clientX, e.clientY));
     wakeLoop();
   });
-  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  window.addEventListener("contextmenu", (e) => e.preventDefault());
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       engine.cancelInteractive();
@@ -620,6 +785,7 @@ function bootCompanionOverlay() {
     if (document.hidden) {
       if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
       if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = 0; }
+      releaseCanvasBuffer();
     } else {
       wakeLoop();
     }

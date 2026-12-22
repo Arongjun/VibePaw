@@ -122,7 +122,7 @@ impl BoundDisplay {
 pub(crate) struct SnowWindowDto {
     pub id: u64,
     #[serde(skip)] // used only to reject reused native handles
-    owner_pid: u32,
+    pub(crate) owner_pid: u32,
     // Logical units. Omit for square or unclassified frames (including older clients).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corner_radius: Option<u8>,

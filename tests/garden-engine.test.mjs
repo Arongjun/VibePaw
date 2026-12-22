@@ -251,6 +251,95 @@ test("0.3s hover petting triggers pet1/pet2, hearts, gaze tracking, and butterfl
   // Hit test on window top garden band
   const hit = eng.hitTestGarden(eng.targetWin.x + 120, eng.targetWin.y - 4);
   assert.ok(hit && hit.u > 0 && hit.u < 1);
+  // Titlebar / caption strip below window top edge must stay strictly click-through
+  assert.equal(eng.hitTestGarden(eng.targetWin.x + 120, eng.targetWin.y), null);
+  assert.equal(eng.hitTestGarden(eng.targetWin.x + eng.targetWin.w - 30, eng.targetWin.y + 12), null);
+});
+
+test("Windows maximized/top-flush windows never get top-titlebar grass or block close buttons", () => {
+  const eng = new WindowGardenerEngine({ enabled: true }, { rng: makeSeededRng(77) });
+  // Maximized Chrome on Windows (workAreaTop=0, y=0) covering a background floating window
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    leftReserved: 0,
+    rightReserved: 0,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 501,
+    windows: [
+      { id: 501, x: 0, y: 0, w: 1920, h: 1032, zOrder: 0, cornerRadius: 0 },
+      { id: 502, x: 300, y: 200, w: 720, h: 500, zOrder: 1, cornerRadius: 8 },
+    ],
+    occluders: [
+      { x: 0, y: 0, w: 1920, h: 1032, zOrder: 0 },
+    ],
+  });
+
+  // Must NOT mount onto maximized top edge or hidden window behind it; must fall back to taskbar floor
+  assert.equal(eng.targetWin, null);
+  const band = eng.getLedgeBand();
+  assert.equal(band.isWindow, false);
+  assert.equal(band.y, 1032);
+  // Top-right close/maximize/minimize caption buttons (y = 0..32) must never be hit
+  assert.equal(eng.hitTestGarden(1900, 14), null);
+  assert.equal(eng.hitTestGarden(1840, 14), null);
+  assert.equal(eng.hitTestCat(1900, 14, 8), false);
+
+  // Floating window brought IN FRONT of maximized window (zOrder 0, y = 160 >= 44) mounts cleanly above y=160
+  eng.syncSurfaces({
+    screenW: 1920,
+    screenH: 1080,
+    workAreaTop: 0,
+    bottomReserved: 48,
+    fullscreenActive: false,
+    dock: { x: 0, y: 1032, w: 1920, h: 48, side: "bottom", bottomGap: 0 },
+    foregroundWindow: 502,
+    windows: [
+      { id: 502, x: 300, y: 160, w: 720, h: 500, zOrder: 0, cornerRadius: 8 },
+      { id: 501, x: 0, y: 0, w: 1920, h: 1032, zOrder: 1, cornerRadius: 0 },
+    ],
+    occluders: [
+      { x: 300, y: 160, w: 720, h: 500, zOrder: 0 },
+      { x: 0, y: 0, w: 1920, h: 1032, zOrder: 1 },
+    ],
+  });
+  assert.equal(eng.targetWin?.id, 502);
+  assert.equal(eng.getLedgeBand().y, 160);
+  // Titlebar / close button of floating window (y >= 160) stays click-through
+  assert.equal(eng.hitTestGarden(1000, 168), null);
+  assert.equal(eng.hitTestCat(eng.cat.x, 162, 8), false);
+});
+
+test("applyWindowShift tracks dragged window at 60fps, shifts cat/butterflies, and drops to floor if dragged to screen top", () => {
+  const eng = new WindowGardenerEngine({ enabled: true }, { rng: makeSeededRng(88) });
+  eng.syncSurfaces(makeSurfaces());
+  eng.triggerAction("summon_butterfly");
+  const prevCatX = eng.cat.x;
+  const prevCatY = eng.cat.y;
+  const prevBflyX = eng.butterflies[0].px;
+
+  // High-frequency live_frame shift (+80, +40)
+  const shifted = eng.applyWindowShift({ id: 101, x: 320, y: 220, w: 720, h: 500 });
+  assert.equal(shifted, true);
+  assert.equal(eng.targetWin.x, 320);
+  assert.equal(eng.targetWin.y, 220);
+  assert.equal(Math.round(eng.cat.x - prevCatX), 80);
+  assert.equal(Math.round(eng.cat.y - prevCatY), 40);
+  assert.equal(Math.round(eng.butterflies[0].px - prevBflyX), 80);
+  assert.equal(eng.getTargetFps(), 60);
+
+  // Dragging window flush to top (y = 32 == workAreaTop) detaches to floor immediately
+  eng.applyWindowShift({ id: 101, x: 320, y: 32, w: 720, h: 500 });
+  assert.equal(eng.targetWin, null);
+  assert.equal(eng.cat.y, 830);
+
+  // Dragging it back down (y = 190) immediately re-attaches without waiting for full scan
+  eng.applyWindowShift({ id: 101, x: 320, y: 190, w: 720, h: 500 });
+  assert.equal(eng.targetWin?.id, 101);
+  assert.equal(eng.cat.y, 190);
 });
 
 test("Window Gardener MIT asset bundle and manifest are complete and consistent", () => {

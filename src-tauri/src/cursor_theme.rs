@@ -30,8 +30,11 @@ mod uninstall_policy;
 
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 /// `kCGImageAlphaPremultipliedLast`. CoreGraphics only composites premultiplied
 /// images. Straight alpha (`kCGImageAlphaLast` = 3) is treated as premultiplied,
@@ -1209,6 +1212,74 @@ mod win_impl;
 
 const STUDIO_LABEL: &str = "cursor-studio";
 static TRAY_NOTICE: std::sync::Mutex<Option<CursorCode>> = std::sync::Mutex::new(None);
+static CURSOR_STUDIO_BUILDING: AtomicBool = AtomicBool::new(false);
+static CURSOR_STUDIO_VISIBLE: AtomicBool = AtomicBool::new(false);
+static CURSOR_STUDIO_READY: AtomicBool = AtomicBool::new(false);
+static CURSOR_STUDIO_EPOCH: AtomicU64 = AtomicU64::new(0);
+const CURSOR_STUDIO_WARM_SECS: u64 = 15;
+const CURSOR_STUDIO_REVEAL_FAILSAFE_MS: u64 = 650;
+
+struct StudioBuildGuard(&'static AtomicBool);
+impl Drop for StudioBuildGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+fn schedule_cursor_studio_retire(app: &AppHandle) {
+    let epoch = CURSOR_STUDIO_EPOCH
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(CURSOR_STUDIO_WARM_SECS));
+        if CURSOR_STUDIO_EPOCH.load(Ordering::SeqCst) != epoch {
+            return;
+        }
+        let h = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if CURSOR_STUDIO_EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            if !CURSOR_STUDIO_VISIBLE.load(Ordering::SeqCst) {
+                if let Some(win) = h.get_webview_window(STUDIO_LABEL) {
+                    let _ = win.destroy();
+                }
+                CURSOR_STUDIO_READY.store(false, Ordering::SeqCst);
+            }
+        });
+    });
+}
+
+fn schedule_cursor_studio_reveal_failsafe(app: &AppHandle, epoch: u64) {
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(
+            CURSOR_STUDIO_REVEAL_FAILSAFE_MS,
+        ));
+        if CURSOR_STUDIO_EPOCH.load(Ordering::SeqCst) != epoch
+            || !CURSOR_STUDIO_VISIBLE.load(Ordering::SeqCst)
+            || CURSOR_STUDIO_READY.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let h = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if CURSOR_STUDIO_EPOCH.load(Ordering::SeqCst) != epoch
+                || !CURSOR_STUDIO_VISIBLE.load(Ordering::SeqCst)
+                || CURSOR_STUDIO_READY.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            CURSOR_STUDIO_READY.store(true, Ordering::SeqCst);
+            if let Some(win) = h.get_webview_window(STUDIO_LABEL) {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        });
+    });
+}
 
 pub fn spawn_guard(app: AppHandle) {
     #[cfg(target_os = "windows")]
@@ -1236,12 +1307,12 @@ pub fn open_cursor_studio_inner(
 ) -> Result<(), String> {
     let clean_pack = sanitize_studio_query_token(pack);
     let clean_skin = sanitize_studio_query_token(skin);
+    let epoch = CURSOR_STUDIO_EPOCH
+        .fetch_add(1, Ordering::SeqCst)
+        .wrapping_add(1);
 
     if let Some(win) = app.get_webview_window(STUDIO_LABEL) {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.center();
-        let _ = win.set_focus();
+        CURSOR_STUDIO_VISIBLE.store(true, Ordering::SeqCst);
         if clean_pack.is_some() || clean_skin.is_some() {
             let _ = win.emit(
                 "cursor-studio-select-pack",
@@ -1251,8 +1322,24 @@ pub fn open_cursor_studio_inner(
                 }),
             );
         }
+        if CURSOR_STUDIO_READY.load(Ordering::SeqCst) {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        } else {
+            schedule_cursor_studio_reveal_failsafe(app, epoch);
+        }
         return Ok(());
     }
+
+    if CURSOR_STUDIO_BUILDING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _build_guard = StudioBuildGuard(&CURSOR_STUDIO_BUILDING);
+    CURSOR_STUDIO_READY.store(false, Ordering::SeqCst);
 
     let mut params: Vec<String> = Vec::new();
     if let Some(p) = clean_pack {
@@ -1283,13 +1370,49 @@ pub fn open_cursor_studio_inner(
     .maximizable(true)
     .accept_first_mouse(true)
     .center()
-    .focused(true)
+    .focused(false)
+    .visible(false)
     .build()
     .map_err(|e| format!("无法打开鼠标美化窗口: {e}"))?;
 
-    let _ = win.show();
-    let _ = win.set_focus();
+    let win_clone = win.clone();
+    let app_clone = app.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_clone.hide();
+            CURSOR_STUDIO_VISIBLE.store(false, Ordering::SeqCst);
+            schedule_cursor_studio_retire(&app_clone);
+        }
+    });
+
+    // 等前端首帧壁纸、Logo、主题栏与 17 态指针画布全部绘完后再主动 reveal_cursor_studio，
+    // 消除首次开窗的空白骨架闪烁，同时保留 650ms 兜底显窗保证。
+    CURSOR_STUDIO_VISIBLE.store(true, Ordering::SeqCst);
+    schedule_cursor_studio_reveal_failsafe(app, epoch);
     Ok(())
+}
+
+#[tauri::command]
+pub fn reveal_cursor_studio(app: AppHandle, window: WebviewWindow) {
+    if window.label() != STUDIO_LABEL {
+        return;
+    }
+    CURSOR_STUDIO_READY.store(true, Ordering::SeqCst);
+    if !CURSOR_STUDIO_VISIBLE.load(Ordering::SeqCst) {
+        return;
+    }
+    let h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !CURSOR_STUDIO_VISIBLE.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(win) = h.get_webview_window(STUDIO_LABEL) {
+            let _ = win.unminimize();
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    });
 }
 
 #[tauri::command]
@@ -1298,7 +1421,10 @@ pub async fn open_cursor_studio(
     pack: Option<String>,
     skin: Option<String>,
 ) -> Result<(), String> {
-    open_cursor_studio_inner(&app, pack.as_deref(), skin.as_deref())
+    crate::snow::on_main(&app, move |app| {
+        open_cursor_studio_inner(app, pack.as_deref(), skin.as_deref())
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -1411,7 +1537,10 @@ pub async fn restore_from_tray(app: AppHandle) {
     if let Ok(mut notice) = TRAY_NOTICE.lock() {
         *notice = Some(code);
     }
-    if open_cursor_studio_inner(&app, None, None).is_ok() {
+    if matches!(
+        crate::snow::on_main(&app, |h| open_cursor_studio_inner(h, None, None)).await,
+        Ok(Ok(()))
+    ) {
         let _ = app.emit_to(STUDIO_LABEL, "cursor-restore-failed", ());
     }
 }

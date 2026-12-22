@@ -123,7 +123,7 @@ test("SnowTale MIT credit stays in the root docs and snow capabilities stay unpr
   assert.match(css, /--on-bg:\s*#f4c98a/i);
   assert.match(css, /--on-ink:\s*#3f2616/i);
   const pkg = JSON.parse(read("package.json"));
-  assert.equal(pkg.version, "2.1.1");
+  assert.equal(pkg.version, "2.1.2");
   assert.match(pkg.scripts.check, /tests\/snow-engine\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-audio\.test\.mjs/);
   assert.match(pkg.scripts.check, /tests\/snow-menu-compliance\.test\.mjs/);
