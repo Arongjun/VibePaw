@@ -68,10 +68,10 @@ pub struct CompanionConfig {
 impl Default for CompanionConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             count: 6,
             mode: "always".to_string(),
-            style: "heixiu".to_string(),
+            style: "auto".to_string(),
             sleep_circle: true,
             window_perch: true,
         }
@@ -85,7 +85,7 @@ impl CompanionConfig {
             self.mode = "always".to_string();
         }
         if !matches!(self.style.as_str(), "heixiu" | "auto") {
-            self.style = "heixiu".to_string();
+            self.style = "auto".to_string();
         }
         self
     }
@@ -384,8 +384,18 @@ fn raise_overlay_within_band_on_main(app: &AppHandle, label: &str) {
     }
 }
 
+/// 兄弟窗口按自底向上顺序抬升：`settings-center` 必须先于 `main`、`vibe-card`、`pet-menu`、`pet-fan`，
+/// 避免 Windows 上 `SetWindowPos(HWND_TOPMOST)` 将更大的设置中心窗口反盖在战报窗或右键菜单之上。
+pub(crate) const PET_SIBLING_Z_ORDER: [&str; 5] = [
+    "settings-center",
+    "main",
+    "vibe-card",
+    "pet-menu",
+    "pet-fan",
+];
+
 /// 统一维护全屏覆层与主宠的稳定 Z 序梯队（macOS + Windows 通用）：
-/// 桌面底层烟花 < 冬日飘雪 < 窗口种草（窗台花园） < 桌面小球（小黑球/橘子/奶豆） < 置顶烟花 < 主宠与设置页。
+/// 桌面底层烟花 < 冬日飘雪 < 窗口种草（窗台花园） < 桌面小球（小黑球/橘子/奶豆） < 置顶烟花 < 设置中心 < 主宠 < 战报与右键菜单。
 pub(crate) fn raise_pet_siblings_on_main(app: &AppHandle) {
     if crate::garden::is_overlay_visible(app) {
         raise_overlay_within_band_on_main(app, crate::garden::OVERLAY_LABEL);
@@ -396,8 +406,11 @@ pub(crate) fn raise_pet_siblings_on_main(app: &AppHandle) {
     if crate::fireworks::is_topmost_visible(app) {
         raise_overlay_within_band_on_main(app, crate::fireworks::OVERLAY_LABEL);
     }
-    for label in ["main", "pet-menu", "pet-fan", "vibe-card", "settings-center"] {
+    for label in PET_SIBLING_Z_ORDER {
         if let Some(win) = app.get_webview_window(label) {
+            if !win.is_visible().unwrap_or(false) {
+                continue;
+            }
             if let Ok(raw) = snow::native_handle(&win) {
                 #[cfg(target_os = "macos")]
                 {
@@ -977,33 +990,48 @@ mod tests {
     #[test]
     fn companion_config_clamps_bounds_and_rejects_unknown_enums() {
         let mut cfg = CompanionConfig::default();
+        assert!(cfg.enabled);
         assert_eq!(cfg.count, 6);
         assert_eq!(cfg.mode, "always");
-        assert_eq!(cfg.style, "heixiu");
+        assert_eq!(cfg.style, "auto");
 
         cfg.apply_patch(CompanionConfigPatch {
-            enabled: Some(true),
+            enabled: Some(false),
             count: Some(99.0),
             mode: Some("bogus".into()),
             style: Some("human".into()),
             sleep_circle: Some(false),
             window_perch: Some(true),
         });
-        assert!(cfg.enabled);
+        assert!(!cfg.enabled);
         assert_eq!(cfg.count, 12);
         assert_eq!(cfg.mode, "always");
-        assert_eq!(cfg.style, "heixiu");
+        assert_eq!(cfg.style, "auto");
         assert!(!cfg.sleep_circle);
 
         cfg.apply_patch(CompanionConfigPatch {
             count: Some(1.0),
             mode: Some("idle".into()),
-            style: Some("auto".into()),
+            style: Some("heixiu".into()),
             ..Default::default()
         });
         assert_eq!(cfg.count, 3);
         assert_eq!(cfg.mode, "idle");
-        assert_eq!(cfg.style, "auto");
+        assert_eq!(cfg.style, "heixiu");
+    }
+
+    #[test]
+    fn pet_sibling_z_order_keeps_settings_center_below_vibe_card_and_menus() {
+        let idx = |label: &str| {
+            PET_SIBLING_Z_ORDER
+                .iter()
+                .position(|&entry| entry == label)
+                .unwrap_or_else(|| panic!("missing sibling {label}"))
+        };
+        assert!(idx("settings-center") < idx("main"));
+        assert!(idx("settings-center") < idx("vibe-card"));
+        assert!(idx("settings-center") < idx("pet-menu"));
+        assert!(idx("settings-center") < idx("pet-fan"));
     }
 
     #[test]

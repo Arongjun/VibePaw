@@ -322,7 +322,7 @@ export const DEFAULT_CLOUD_REMINDERS = Object.freeze({
   timers: [],
   todos: [],
   offwork: Object.freeze({
-    enabled: false,
+    enabled: true,
     time: "18:30",
     bubbleText: "距下班",
     showMode: "soon",
@@ -331,14 +331,14 @@ export const DEFAULT_CLOUD_REMINDERS = Object.freeze({
     notifiedDate: "",
   }),
   habits: Object.freeze({
-    waterMin: 0,
+    waterMin: 60,
     lastWaterAt: 0,
     mealEnabled: false,
     mealLunch: "12:00",
     mealDinner: "18:30",
     lastLunchDate: "",
     lastDinnerDate: "",
-    standMin: 0,
+    standMin: 45,
     lastStandAt: 0,
     sleepTime: "",
     lastSleepDate: "",
@@ -400,7 +400,7 @@ export function normalizeCloudReminders(raw, now = Date.now()) {
   const rawOff = src.offwork && typeof src.offwork === "object" ? src.offwork : {};
   const offTime = normalizeClockHm(rawOff.time, "18:30");
   const offwork = {
-    enabled: !!rawOff.enabled,
+    enabled: rawOff.enabled === undefined ? true : !!rawOff.enabled,
     time: offTime,
     bubbleText: text(rawOff.bubbleText, 24) || "距下班",
     showMode: rawOff.showMode === "always" ? "always" : "soon",
@@ -410,8 +410,18 @@ export function normalizeCloudReminders(raw, now = Date.now()) {
   };
 
   const rawHab = src.habits && typeof src.habits === "object" ? src.habits : {};
-  const waterMin = [0, 30, 45, 60, 90, 120].includes(Number(rawHab.waterMin)) ? Number(rawHab.waterMin) : 0;
-  const standMin = [0, 30, 45, 60, 90].includes(Number(rawHab.standMin)) ? Number(rawHab.standMin) : 0;
+  const waterMin =
+    rawHab.waterMin === undefined
+      ? 60
+      : [0, 30, 45, 60, 90, 120].includes(Number(rawHab.waterMin))
+        ? Number(rawHab.waterMin)
+        : 0;
+  const standMin =
+    rawHab.standMin === undefined
+      ? 45
+      : [0, 30, 45, 60, 90].includes(Number(rawHab.standMin))
+        ? Number(rawHab.standMin)
+        : 0;
   const habits = {
     waterMin,
     lastWaterAt: finiteTime(rawHab.lastWaterAt, now),

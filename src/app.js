@@ -117,7 +117,6 @@ let lastCompanionSleepSent = null;
 let gardenTypingCount = 0;
 let lastGardenTypingAt = 0;
 let lastGardenAiDoneAt = 0;
-let lastFireworksAiSalvoAt = 0;
 let lastHandHoverPetAt = 0;
 let lastCloudPinText = "";
 let cloudPreviewUntil = 0;
@@ -210,7 +209,7 @@ const S = {
   keyboardMode: "always", // "always" | "typing" | "off"
   lastActiveKeyboardMode: "always",
   privacy: false,
-  sfxEnabled: false,
+  sfxEnabled: true,
   sfxPack: DEFAULT_KEY_PACK,
   fpsCap: 60,
   manualSleep: false,
@@ -222,15 +221,15 @@ const S = {
   xiaoheiCompact: false,
   menuCompanionOpen: false,
   companionConfig: {
-    enabled: false,
+    enabled: true,
     count: 6,
     mode: "always",
-    style: "heixiu",
+    style: "auto",
     sleepCircle: true,
     windowPerch: true,
   },
   gardenConfig: {
-    enabled: false,
+    enabled: true,
     catScale: 1.15,
     lawnDensity: 0.55,
     plantScale: 1.15,
@@ -246,7 +245,6 @@ const S = {
       volume: 0.68,
       dimmer: 0.28,
       durationSec: 22,
-      autoCelebrateAi: false,
       blessingText: "",
     },
     playing: false,
@@ -290,7 +288,7 @@ const S = {
   mcpWaveUntil: -1e9,
   mcpGrumpyUntil: -1e9,
   mcpAiMap: new Map(),
-  appVersion: "2.1.4",
+  appVersion: "2.1.5",
   updateInfo: null, // { available, version, message, checking, installing, percent }
   uiScale: 1,
   menuOpen: false,
@@ -755,17 +753,6 @@ function notifyGardenAiDone(now = performance.now()) {
     lastGardenAiDoneAt = now;
     invoke("garden_action", { action: "work_water", kind: "ai_done" }).catch(() => {});
   }
-  if (
-    T &&
-    S.fireworksState?.config?.autoCelebrateAi &&
-    !S.quietMode &&
-    !S.fullscreenHidden &&
-    !S.passwordShield &&
-    now - lastFireworksAiSalvoAt >= 15000
-  ) {
-    lastFireworksAiSalvoAt = now;
-    invoke("fireworks_launch", { mode: "salvo", blessing: null }).catch(() => {});
-  }
 }
 
 function notifyCompanionSleep(sleeping) {
@@ -1061,7 +1048,8 @@ function dispatchPetCommand(cmd) {
   } else if (cmd === "action:vibe-card" || cmd.startsWith("action:vibe-card:")) {
     const themeArg = cmd.includes(":light") ? "light" : cmd.includes(":dark") ? "dark" : null;
     const nextAngle = cmd.endsWith(":next");
-    generateVibeCard(null, themeArg, nextAngle);
+    const liveRefresh = cmd.includes(":live");
+    generateVibeCard(null, themeArg, nextAngle, liveRefresh);
   } else if (cmd === "action:quota-widget") {
     if (T) invoke("open_quota_widget", { mode: "card" }).catch(() => {});
   } else if (cmd === "action:widget-guide") {
@@ -3882,19 +3870,29 @@ function applyBootAiMonitor(storage) {
   if (T && !isObsMode) syncAiMonitorBackend();
 }
 
-function syncAiMonitorBackend() {
+function syncAiMonitorBackend(retryLeft = 1) {
   if (T) {
     const enabled = S.aiMonitorConfirmed === true && S.aiDisabledToolsOk === true && !!S.aiEnabled;
+    const disabledTools = S.aiDisabledToolsOk === true ? [...S.aiDisabledTools] : [];
     invoke("set_ai_monitor_prefs", {
       enabled,
-      disabledTools: S.aiDisabledToolsOk === true ? [...S.aiDisabledTools] : [],
-    }).catch(() => {});
+      disabledTools,
+    }).catch(() => {
+      if (retryLeft > 0 && typeof setTimeout === "function") {
+        setTimeout(() => syncAiMonitorBackend(retryLeft - 1), 600);
+      }
+    });
   }
 }
 
 function setAiMonitorEnabled(next) {
   S.aiEnabled = !!next;
   S.aiMonitorConfirmed = true;
+  if (S.aiEnabled && !S.aiDisabledToolsOk) {
+    S.aiDisabledTools = new Set();
+    S.aiDisabledToolsOk = true;
+    saveDisabledAiTools(S.aiDisabledTools);
+  }
   try {
     localStorage.setItem("vibepaw.aiMonitor", S.aiEnabled ? "1" : "0");
   } catch {}
@@ -4698,7 +4696,7 @@ function trayUpdateLabel(u) {
   if (u.checking) return "正在检查更新…";
   if (u.available && u.version) return `升级到 v${u.version}…`;
   if (u.error) return "检查更新（检查失败，点击重试）";
-  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.4"}）`;
+  if (u.checked && !u.available) return `检查更新（已是最新 v${u.current || S.appVersion || "2.1.5"}）`;
   return null;
 }
 
@@ -5703,8 +5701,8 @@ function resolvePayoffIndex(advance = false) {
   return idx;
 }
 
-async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, advanceAngle = false) {
-  if (S.menuOpen) closeMenu();
+async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, advanceAngle = false, liveRefresh = false) {
+  if (!liveRefresh && S.menuOpen) closeMenu();
   const snap = stats.getSnapshot();
   const nowDate = new Date();
   const sinceMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
@@ -5777,8 +5775,11 @@ async function generateVibeCard(mockAiUsage = null, posterThemeOverride = null, 
         caption,
         posterTheme,
         angleLabel,
+        liveRefresh: !!liveRefresh,
       });
-      setTimeout(() => maybePromptStar("delight"), 2400);
+      if (!liveRefresh) {
+        setTimeout(() => maybePromptStar("delight"), 2400);
+      }
       return { ok: true, filename, dataUrl, aiUsage, caption, posterTheme, angleLabel };
     } catch (err) {
       console.warn("open_vibe_card_window failed", err);
@@ -6070,7 +6071,7 @@ function buildMenuStateSnapshot() {
   const activeProfile = getSkinProfile(activeKey);
   const activeSkinName = S.activeCustomPet?.name || SKIN().name || "水豚噜噜";
   return {
-    appVersion: S.appVersion || "2.1.4",
+    appVersion: S.appVersion || "2.1.5",
     skin: SKIN().id,
     skinName: activeSkinName,
     buddyName: activeProfile.buddyName,
@@ -6347,7 +6348,7 @@ window.addEventListener("keydown", (e) => {
 function updateMenuState() {
   const verEl = document.getElementById("app-version");
   if (verEl) {
-    verEl.textContent = `v${S.appVersion || "2.1.4"}`;
+    verEl.textContent = `v${S.appVersion || "2.1.5"}`;
     verEl.classList.toggle("has-update", !!S.updateInfo?.available);
     verEl.title = S.updateInfo?.available && S.updateInfo?.version
       ? `发现新版本 v${S.updateInfo.version}，点击立即升级`
@@ -6972,7 +6973,7 @@ async function handleMenuAction(act, data = {}) {
   } else if (act === "theme-reset") {
     await applyCustomTheme(null, { persist: true, toast: true });
   } else if (act === "ai") {
-    setAiMonitorEnabled(!S.aiEnabled);
+    setAiMonitorEnabled(typeof data.enabled === "boolean" ? data.enabled : !S.aiEnabled);
     updateMenuState();
     if (!T) openMenu(S.menuAt?.x ?? 180, S.menuAt?.y ?? 40, true);
     return;
@@ -7684,7 +7685,7 @@ async function start() {
   const rawSavedScale = scaleRead.ok ? scaleRead.value : null;
   applyBootAiMonitor(SAFE_LOCAL_STORAGE);
   const sfxRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.sfx");
-  S.sfxEnabled = sfxRead.ok && sfxRead.value === "1";
+  S.sfxEnabled = !(sfxRead.ok && sfxRead.value === "0");
   const sfxPackRead = readStorageItem(SAFE_LOCAL_STORAGE, "vibepaw.sfxPack");
   S.sfxPack = normalizeKeyPack(sfxPackRead.ok ? sfxPackRead.value : DEFAULT_KEY_PACK);
   sfx.setKeyPack(S.sfxPack);
@@ -7849,7 +7850,7 @@ async function start() {
     if (!isObsMode && !S.autostartSilent && S.entranceMode !== "off" && SKIN().id !== "xiaohei2d") {
       setTimeout(() => triggerUniversalPetAction("entrance"), 160);
     }
-    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.4"; updateMenuState(); }).catch(() => {});
+    invoke("get_app_version").then((v) => { S.appVersion = v || "2.1.5"; updateMenuState(); }).catch(() => {});
     initPresence();
     invoke("get_agent_api_status")
       .then((st) => {
@@ -7860,6 +7861,7 @@ async function start() {
       })
       .catch(() => {});
     if (S.aiEnabled) {
+      if (!isObsMode) syncAiMonitorBackend();
       invoke("get_ai_statuses").then((list) => applyAiStatuses(Array.isArray(list) ? list : [])).catch(() => {});
     }
     updateScheduler = createUpdaterScheduler({

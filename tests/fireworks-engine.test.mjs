@@ -29,14 +29,12 @@ test("normalizeFireworksConfig clamps ranges and sanitizes blessingText", () => 
     volume: 4.5,
     dimmer: 0.99,
     durationSec: 120,
-    autoCelebrateAi: true,
     blessingText: "  \nBug 清零 · 上线大吉\t ",
   });
   assert.equal(cfg.layer, "desktop");
   assert.equal(cfg.volume, 1);
   assert.equal(cfg.dimmer, 0.75);
   assert.equal(cfg.durationSec, 60);
-  assert.equal(cfg.autoCelebrateAi, true);
   assert.equal(cfg.blessingText, "Bug 清零 · 上线大吉");
 
   assert.equal(normalizeFireworksConfig({ durationSec: 0 }).durationSec, 0);

@@ -429,6 +429,7 @@ fn sanitize_card_filename(raw: &str) -> String {
 
 #[derive(Clone, serde::Serialize)]
 pub struct VibeCardPayload {
+    pub revision: u64,
     pub data_url: String,
     pub filename: String,
     pub date: String,
@@ -442,6 +443,40 @@ pub struct VibeCardPayload {
 
 #[derive(Default)]
 pub struct PendingVibeCard(Mutex<Option<VibeCardPayload>>);
+
+static VIBE_CARD_REVISION: AtomicU64 = AtomicU64::new(0);
+
+fn write_vibe_card_temp_png(
+    app_dir: &std::path::Path,
+    bytes: &[u8],
+    revision: u64,
+) -> Result<std::path::PathBuf, String> {
+    let _ = std::fs::create_dir_all(app_dir);
+    let primary = app_dir.join("vibe-card-latest.png");
+    let staged = app_dir.join(format!("vibe-card-latest-{revision}.png"));
+    std::fs::write(&staged, bytes).map_err(|e| e.to_string())?;
+    // 清理上一次因文件短暂占用遗留的临时图，保持 app_data 目录整洁
+    if let Ok(entries) = std::fs::read_dir(app_dir) {
+        let keep_name = staged.file_name().map(|s| s.to_os_string());
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if Some(&name) == keep_name.as_ref() {
+                continue;
+            }
+            if let Some(s) = name.to_str() {
+                if s.starts_with("vibe-card-latest-") && s.ends_with(".png") {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    if std::fs::rename(&staged, &primary).is_ok() {
+        Ok(primary)
+    } else {
+        // Windows 剪贴板脚本或资源管理器短暂持有主文件锁时，直接使用本轮唯一文件而不报错
+        Ok(staged)
+    }
+}
 
 fn decode_png_data_url(data: &str) -> Result<Vec<u8>, String> {
     use base64::Engine;
@@ -511,18 +546,19 @@ async fn open_vibe_card_window(
     caption: Option<String>,
     poster_theme: Option<String>,
     angle_label: Option<String>,
-) -> Result<(), String> {
+    live_refresh: Option<bool>,
+) -> Result<u64, String> {
     let bytes = decode_png_data_url(&data)?;
     let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let _ = std::fs::create_dir_all(&app_dir);
-    let temp_path = app_dir.join("vibe-card-latest.png");
-    std::fs::write(&temp_path, &bytes).map_err(|e| e.to_string())?;
+    let revision = VIBE_CARD_REVISION.fetch_add(1, Ordering::SeqCst) + 1;
+    let temp_path = write_vibe_card_temp_png(&app_dir, &bytes, revision)?;
 
     let theme = match poster_theme.as_deref() {
         Some("light") => "light".to_string(),
         _ => "dark".to_string(),
     };
     let payload = VibeCardPayload {
+        revision,
         data_url: data,
         filename: sanitize_card_filename(&filename),
         date,
@@ -538,19 +574,44 @@ async fn open_vibe_card_window(
         *guard = Some(payload.clone());
     }
 
-    snow::on_main(&app, move |app| show_vibe_card_window(app, payload)).await?
+    let is_live = live_refresh.unwrap_or(false);
+    snow::on_main(&app, move |app| {
+        show_vibe_card_window(app, payload, is_live)
+    })
+    .await??;
+    Ok(revision)
 }
 
-fn show_vibe_card_window(app: &tauri::AppHandle, payload: VibeCardPayload) -> Result<(), String> {
+fn show_vibe_card_window(
+    app: &tauri::AppHandle,
+    payload: VibeCardPayload,
+    live_refresh: bool,
+) -> Result<(), String> {
+    let notice = serde_json::json!({ "revision": payload.revision });
     if let Some(win) = app.get_webview_window("vibe-card") {
+        let visible = win.is_visible().unwrap_or(false);
+        // 窗内实时切换海报风格/换句换算/刷新时，不重设 DWM 边框、不居中、不重排 Z 序，
+        // 彻底避免 Windows 端窗体被设置中心反盖或闪退失焦；改为轻量化定向通知拉取最新快照。
+        if live_refresh && visible {
+            let _ = app.emit_to("vibe-card", "vibe-card-updated", &notice);
+            return Ok(());
+        }
+
         let _ = win.unminimize();
         snow::prepare_sibling(app, &win);
+        #[cfg(target_os = "macos")]
         apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
         companion::raise_pet_siblings_on_main(app);
+        #[cfg(target_os = "windows")]
+        if let Ok(raw) = snow::native_handle(&win) {
+            let _ = native_platform::raise_sibling(raw);
+        }
         let _ = win.show();
-        let _ = win.center();
+        if !visible {
+            let _ = win.center();
+        }
         let _ = win.set_focus();
-        let _ = win.emit("vibe-card-updated", &payload);
+        let _ = app.emit_to("vibe-card", "vibe-card-updated", &notice);
         return Ok(());
     }
 
@@ -564,7 +625,7 @@ fn show_vibe_card_window(app: &tauri::AppHandle, payload: VibeCardPayload) -> Re
     .resizable(false)
     .minimizable(false)
     .maximizable(false)
-    .skip_taskbar(true)
+    .skip_taskbar(false)
     .decorations(true)
     .center()
     .always_on_top(true)
@@ -572,7 +633,13 @@ fn show_vibe_card_window(app: &tauri::AppHandle, payload: VibeCardPayload) -> Re
     .build()
     .map_err(|e| format!("无法打开战报预览窗口: {e}"))?;
     snow::prepare_sibling(app, &win);
+    #[cfg(target_os = "macos")]
+    apply_window_fullscreen_policy_on_main(&win, hide_on_fullscreen_enabled());
     let _ = win.show();
+    #[cfg(target_os = "windows")]
+    if let Ok(raw) = snow::native_handle(&win) {
+        let _ = native_platform::raise_sibling(raw);
+    }
     let _ = win.set_focus();
     Ok(())
 }
@@ -686,20 +753,33 @@ fn save_and_reveal_vibe_card(
 #[tauri::command]
 fn request_vibe_card_refresh(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     poster_theme: Option<String>,
     next_angle: Option<bool>,
 ) {
-    let base = match poster_theme.as_deref() {
-        Some("light") => "action:vibe-card:light",
-        Some("dark") => "action:vibe-card:dark",
-        _ => "action:vibe-card",
+    let live = window.label() == "vibe-card";
+    let cmd = format_vibe_card_refresh_command(live, poster_theme.as_deref(), next_angle.unwrap_or(false));
+    emit_pet_command(&app, cmd);
+}
+
+fn format_vibe_card_refresh_command(
+    live: bool,
+    poster_theme: Option<&str>,
+    next_angle: bool,
+) -> String {
+    let base = match (live, poster_theme) {
+        (true, Some("light")) => "action:vibe-card:live:light",
+        (true, Some("dark")) => "action:vibe-card:live:dark",
+        (true, _) => "action:vibe-card:live",
+        (false, Some("light")) => "action:vibe-card:light",
+        (false, Some("dark")) => "action:vibe-card:dark",
+        (false, _) => "action:vibe-card",
     };
-    let cmd = if next_angle.unwrap_or(false) {
+    if next_angle {
         format!("{base}:next")
     } else {
         base.to_string()
-    };
-    emit_pet_command(&app, cmd);
+    }
 }
 
 #[tauri::command]
@@ -2863,7 +2943,7 @@ pub fn run() {
             let ai_enabled = CheckMenuItem::with_id(
                 app,
                 "toggle:ai",
-                "开启 AI 进度提醒",
+                "AI 进度提醒",
                 true,
                 true,
                 None::<&str>,
@@ -3420,7 +3500,9 @@ pub fn run() {
                 });
             }
             let garden_state = Arc::clone(app.state::<Arc<garden::GardenState>>().inner());
-            if garden_state.saved_enabled() {
+            if snow::is_snow_enabled(app.handle()) {
+                garden_state.disable_for_snow_conflict();
+            } else if garden_state.saved_enabled() {
                 let garden_app = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(err) = garden::open_overlay(&garden_app, &garden_state).await {
@@ -3690,6 +3772,45 @@ mod tests {
         );
         assert_eq!(sanitize_card_filename("../../evil"), "evil.png");
         assert_eq!(sanitize_card_filename("///"), "VibePaw-Report.png");
+    }
+
+    #[test]
+    fn vibe_card_refresh_command_marks_in_window_live_switches() {
+        assert_eq!(
+            format_vibe_card_refresh_command(true, Some("light"), false),
+            "action:vibe-card:live:light"
+        );
+        assert_eq!(
+            format_vibe_card_refresh_command(true, Some("dark"), true),
+            "action:vibe-card:live:dark:next"
+        );
+        assert_eq!(
+            format_vibe_card_refresh_command(true, None, false),
+            "action:vibe-card:live"
+        );
+        assert_eq!(
+            format_vibe_card_refresh_command(false, Some("light"), false),
+            "action:vibe-card:light"
+        );
+        assert_eq!(
+            format_vibe_card_refresh_command(false, None, true),
+            "action:vibe-card:next"
+        );
+    }
+
+    #[test]
+    fn vibe_card_temp_png_writes_atomically_and_cleans_stale_staged_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("vibe-card-latest-1.png");
+        std::fs::write(&stale, b"old").unwrap();
+
+        let p1 = write_vibe_card_temp_png(dir.path(), b"png-v2", 2).unwrap();
+        assert_eq!(p1, dir.path().join("vibe-card-latest.png"));
+        assert_eq!(std::fs::read(&p1).unwrap(), b"png-v2");
+        assert!(!stale.exists());
+
+        let p2 = write_vibe_card_temp_png(dir.path(), b"png-v3", 3).unwrap();
+        assert_eq!(std::fs::read(&p2).unwrap(), b"png-v3");
     }
 
     #[test]

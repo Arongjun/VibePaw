@@ -1,7 +1,7 @@
 cask "vibepaw" do
   arch arm: "aarch64", intel: "x64"
 
-  version "2.1.4"
+  version "2.1.5"
   sha256 arm:   "@MAC_ARM64_SHA256@",
          intel: "@MAC_INTEL_SHA256@"
 

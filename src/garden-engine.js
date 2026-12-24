@@ -56,7 +56,7 @@ export const ACTION_META = Object.freeze({
 });
 
 export const DEFAULT_GARDEN_CONFIG = Object.freeze({
-  enabled: false,
+  enabled: true,
   catScale: 1.15,
   lawnDensity: 0.55,
   plantScale: 1.15,
@@ -112,7 +112,7 @@ export function normalizeGardenConfig(raw = {}) {
         }))
     : [];
   return {
-    enabled: Boolean(src.enabled),
+    enabled: src.enabled === undefined ? DEFAULT_GARDEN_CONFIG.enabled : Boolean(src.enabled),
     catScale,
     lawnDensity,
     plantScale,

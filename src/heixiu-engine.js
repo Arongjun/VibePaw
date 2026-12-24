@@ -167,10 +167,10 @@ export const BUDDY_THEMES = Object.freeze({
 });
 
 export const DEFAULT_COMPANION_CONFIG = Object.freeze({
-  enabled: false,
+  enabled: true,
   count: HEIXIU_DEFAULT_COUNT,
   mode: "always", // always | idle | manual
-  style: "heixiu", // heixiu | auto
+  style: "auto", // heixiu | auto
   sleepCircle: true,
   windowPerch: true,
 });
@@ -219,7 +219,7 @@ export class HeixiuEngine {
     this.nextId = 1;
     this.buddies = [];
     this.particles = [];
-    this.pointer = { x: -9999, y: -9999, active: false, lastX: -9999, lastY: -9999, movedAt: -10 };
+    this.pointer = { x: -9999, y: -9999, active: false, lastX: -9999, lastY: -9999, movedAt: -10, speed: 0 };
     this.drag = null; // { id, offsetX, offsetY, lastX, lastY, vx, vy, mergeTargetId, mergeHoldSec }
     this.sling = null; // { id, anchorX, anchorY, curX, curY }
     this.radialMenu = null; // { id, x, y, sub: null | "tricks" | "squad" }
@@ -311,6 +311,95 @@ export class HeixiuEngine {
     }
   }
 
+  /**
+   * 为一组球按当前水平顺序计算互不重叠的侧边排阵目标 X（严格避开主宠躯干与屏边挤压）。
+   * 返回 Map<buddyId, targetX>，确保任意两只球不交叉换位、不争抢同一坐标。
+   */
+  computeNonOverlappingFlankSlots(buddies) {
+    const out = new Map();
+    if (!buddies || !buddies.length) return out;
+    const sorted = buddies.slice().sort((a, b) => a.x - b.x || a.id - b.id);
+    const n = sorted.length;
+    const radii = sorted.map((b) => radiusForTier(b.tier));
+    const maxR = Math.max(...radii, BASE_RADIUS);
+    const minEdge = maxR + 14;
+    const maxEdge = Math.max(minEdge + 40, this.width - maxR - 14);
+
+    // 若无主宠锚点，直接居中整齐铺开
+    if (!this.petAnchor) {
+      const gap = 18;
+      const totalSpan = radii.reduce((s, r) => s + r * 2, 0) + gap * Math.max(0, n - 1);
+      const startX = clamp((this.width - totalSpan) * 0.5, minEdge, Math.max(minEdge, maxEdge - totalSpan));
+      let cur = startX;
+      for (let i = 0; i < n; i++) {
+        out.set(sorted[i].id, clamp(cur + radii[i], minEdge, maxEdge));
+        cur += radii[i] * 2 + gap;
+      }
+      return out;
+    }
+
+    const a = this.petAnchor;
+    const catClear = (a.bodyHalfW || 64) + maxR + 18;
+    const leftZoneMax = a.x - catClear;
+    const rightZoneMin = a.x + catClear;
+    const leftAvail = Math.max(0, leftZoneMax - minEdge);
+    const rightAvail = Math.max(0, maxEdge - rightZoneMin);
+    const gap = 16;
+
+    const packIntoSpan = (items, spanLo, spanHi, alignRight) => {
+      if (!items.length) return [];
+      const rs = items.map((b) => radiusForTier(b.tier));
+      const baseNeed = rs.reduce((s, r) => s + r * 2, 0);
+      const avail = Math.max(0, spanHi - spanLo);
+      const effGap = items.length > 1
+        ? clamp((avail - baseNeed) / (items.length - 1), 6, gap)
+        : 0;
+      const spanNeed = baseNeed + effGap * Math.max(0, items.length - 1);
+      let cursor = alignRight
+        ? Math.max(spanLo, spanHi - spanNeed)
+        : Math.min(spanLo, Math.max(spanLo, spanHi - spanNeed));
+      const xs = [];
+      for (let i = 0; i < items.length; i++) {
+        const cx = clamp(cursor + rs[i], spanLo, spanHi);
+        xs.push(cx);
+        cursor += rs[i] * 2 + effGap;
+      }
+      // 二次保证严格单调递增不重叠
+      for (let i = 1; i < xs.length; i++) {
+        const minStep = rs[i - 1] + rs[i] + 4;
+        if (xs[i] < xs[i - 1] + minStep) xs[i] = Math.min(spanHi, xs[i - 1] + minStep);
+      }
+      for (let i = xs.length - 2; i >= 0; i--) {
+        const minStep = rs[i] + rs[i + 1] + 4;
+        if (xs[i] > xs[i + 1] - minStep) xs[i] = Math.max(spanLo, xs[i + 1] - minStep);
+      }
+      return xs;
+    };
+
+    const singleNeed = maxR * 2 + 12;
+    let leftCount = 0;
+    if (rightAvail < singleNeed) {
+      leftCount = n;
+    } else if (leftAvail < singleNeed) {
+      leftCount = 0;
+    } else {
+      const capL = Math.max(1, Math.floor((leftAvail + gap) / (maxR * 2 + gap)));
+      const capR = Math.max(1, Math.floor((rightAvail + gap) / (maxR * 2 + gap)));
+      // 尽量按当前左右归属就近分配，减少跨越主宠的距离
+      const naturallyLeft = sorted.filter((b) => b.x <= a.x).length;
+      leftCount = clamp(naturallyLeft, Math.max(0, n - capR), Math.min(n, capL));
+    }
+
+    const leftItems = sorted.slice(0, leftCount);
+    const rightItems = sorted.slice(leftCount);
+    const leftXs = packIntoSpan(leftItems, minEdge, Math.max(minEdge, leftZoneMax), true);
+    const rightXs = packIntoSpan(rightItems, Math.min(maxEdge, rightZoneMin), maxEdge, false);
+
+    leftItems.forEach((b, i) => out.set(b.id, leftXs[i]));
+    rightItems.forEach((b, i) => out.set(b.id, rightXs[i]));
+    return out;
+  }
+
   /** 为第 idx 只球计算避开主宠躯干的侧边停靠位置（靠屏边时自动全部排到宽敞一侧，绝不钻进猫肚子底下）。 */
   computeFlankSlotX(slotIdx, r) {
     const a = this.petAnchor;
@@ -399,7 +488,8 @@ export class HeixiuEngine {
       circleAngleAcc: 0,
       circleLastAngle: null,
       sweat: false,
-      sneezeAt: this.time + 18 + this.rand() * 28,
+      thrownUntil: -10,
+      sneezeAt: this.time + 26 + this.rand() * 34,
     };
     this.buddies.push(b);
     this.emit("spawn", { id: b.id, tier: b.tier });
@@ -548,10 +638,22 @@ export class HeixiuEngine {
   pointerMove(x, y) {
     const prevX = this.pointer.active ? this.pointer.x : x;
     const prevY = this.pointer.active ? this.pointer.y : y;
+    const prevAt = this.pointer.movedAt;
     const dx = x - prevX;
     const dy = y - prevY;
     const dist = Math.hypot(dx, dy);
-    this.pointer = { x, y, active: true, lastX: prevX, lastY: prevY, movedAt: this.time };
+    const dtPtr = Math.max(0.016, Math.min(0.5, this.time - prevAt));
+    const instSpeed = dist > 0.2 ? dist / dtPtr : 0;
+    const speed = dist > 0.2 ? this.pointer.speed * 0.45 + instSpeed * 0.55 : 0;
+    this.pointer = {
+      x,
+      y,
+      active: true,
+      lastX: prevX,
+      lastY: prevY,
+      movedAt: dist > 1.2 ? this.time : prevAt,
+      speed,
+    };
     if (dist > 4) {
       this.lastUserActivityAt = this.time;
       if (!this.petAnchor?.sleeping) {
@@ -826,6 +928,7 @@ export class HeixiuEngine {
     b.vy = clamp(drag.vy * 1.15, -1250, 900);
     b.vr = clamp(b.vx * 0.006, -12, 12);
     b.grounded = false;
+    b.thrownUntil = Math.hypot(b.vx, b.vy) > 240 ? this.time + 2.4 : -10;
     b.homeX = clamp(b.x, radiusForTier(b.tier) + 12, this.width - radiusForTier(b.tier) - 12);
     return { action: "fling", id: b.id, vx: b.vx, vy: b.vy };
   }
@@ -867,6 +970,7 @@ export class HeixiuEngine {
     b.vy = (dy / pull) * power - 140;
     b.vr = clamp(b.vx * 0.008, -14, 14);
     b.grounded = false;
+    b.thrownUntil = this.time + 2.8;
     this.emit("sling-fire", { id: b.id, speed: power });
     return { action: "sling-fire", id: b.id, vx: b.vx, vy: b.vy };
   }
@@ -945,6 +1049,7 @@ export class HeixiuEngine {
         other.vy = -(220 + this.rand() * 110);
         other.vr = dir * 10;
         other.grounded = false;
+        other.thrownUntil = this.time + 1.6;
         other.glareUntil = this.time + 3.2;
         blown += 1;
       }
@@ -1210,8 +1315,18 @@ export class HeixiuEngine {
     }
     this.particles = this.particles.filter((p) => p.life > 0);
 
-    // 窗口表面查找表
+    // 窗口表面查找表 & 预计算无交叉、不重叠的陪睡/避宠槽位
     const winMap = new Map(this.windows.map((w) => [w.id, w]));
+    if (this.time - this.pointer.movedAt > 0.35) {
+      this.pointer.speed *= Math.pow(0.05, dt);
+      if (this.pointer.speed < 1) this.pointer.speed = 0;
+    }
+    const groundCrew = this.buddies.filter(
+      (x) => x.state !== "dragged" && x.state !== "sling" && !x.stackedOnId && x.perchWinId == null,
+    );
+    const flankSlots = (this.config.sleepCircle && this.petAnchor?.sleeping) || this.petAnchor
+      ? this.computeNonOverlappingFlankSlots(groundCrew)
+      : null;
 
     for (const b of this.buddies) {
       const r = radiusForTier(b.tier);
@@ -1286,6 +1401,15 @@ export class HeixiuEngine {
 
       if (b.grounded) {
         b.vx *= Math.pow(0.06, dt);
+        if (Math.abs(b.vx) < 1.5) b.vx = 0;
+        b.rot *= Math.pow(0.015, dt);
+        b.vr *= Math.pow(0.015, dt);
+        if (Math.abs(b.rot) < 0.02 && Math.abs(b.vr) < 0.15) {
+          b.rot = 0;
+          b.vr = 0;
+        }
+      } else if (b.state !== "dizzy" && this.time >= b.thrownUntil) {
+        // 普通轻跳在空中保持端正，绝不无故乱打转
         b.rot *= Math.pow(0.04, dt);
         b.vr *= Math.pow(0.04, dt);
       }
@@ -1346,31 +1470,51 @@ export class HeixiuEngine {
         }
       }
 
-      // 仅在主宠入睡（陪睡）或整机持续无键鼠操作超过 SLEEP_IDLE_SEC 时才趴下睡觉
+      // 仅在主宠入睡（陪睡）或整机持续无键鼠操作超过 SLEEP_IDLE_SEC 时才闭眼休息
       const idleSec = Math.min(this.time - b.idleSince, this.time - this.lastUserActivityAt);
       if (b.grounded && b.state !== "dizzy" && b.state !== "grumpy") {
-        const slotIndex = this.buddies.indexOf(b);
+        const slotX = flankSlots?.get(b.id);
         if (this.config.sleepCircle && this.petAnchor?.sleeping) {
-          const targetX = this.computeFlankSlotX(Math.max(0, slotIndex), r);
+          const targetX = Number.isFinite(slotX) ? slotX : b.x;
           const distToCircle = targetX - b.x;
-          if (Math.abs(distToCircle) > 22) {
+          // 已经安稳入睡且未钻到主宠脚下时，不因轻微贴边微调再次惊醒蹦跳
+          const underPetNow = this.petAnchor && !b.perchWinId &&
+            Math.abs(b.x - this.petAnchor.x) < (this.petAnchor.bodyHalfW || 64) + r * 0.45;
+          if (b.state === "sleep" && !underPetNow && Math.abs(distToCircle) <= 44) {
+            b.vx = 0;
+            b.rot = 0;
+            b.vr = 0;
+          } else if (Math.abs(distToCircle) > 24 || underPetNow) {
             b.state = "idle";
-            b.vx = Math.sign(distToCircle) * 105;
-            b.vy = -140;
+            const dir = Math.sign(distToCircle) || -1;
+            // 按距离比例柔和轻跳，一步落进槽位绝不过冲来回震荡
+            const stepVx = clamp(Math.abs(distToCircle) * 1.45, 42, 118);
+            b.vx = dir * stepVx;
+            b.vy = -105;
+            b.rot = 0;
+            b.vr = 0;
             b.grounded = false;
-            b.facing = Math.sign(distToCircle) || 1;
+            b.facing = dir;
           } else {
             b.vx = 0;
+            b.rot = 0;
+            b.vr = 0;
             b.state = "sleep";
           }
         } else if (idleSec >= SLEEP_IDLE_SEC) {
-          // 自发犯困前如正好卡在主宠脚下，轻轻挪到侧边再趴扁睡觉
+          // 自发犯困前如正好卡在主宠脚下，轻轻挪到不重叠侧边槽位再休息
           if (this.petAnchor && !b.perchWinId && Math.abs(b.x - this.petAnchor.x) < (this.petAnchor.bodyHalfW || 64) + r * 0.55) {
-            const safeX = this.computeFlankSlotX(Math.max(0, slotIndex), r);
-            b.vx = Math.sign(safeX - b.x || -1) * 110;
-            b.vy = -145;
+            const safeX = Number.isFinite(slotX) ? slotX : this.computeFlankSlotX(Math.max(0, this.buddies.indexOf(b)), r);
+            const dir = Math.sign(safeX - b.x) || -1;
+            b.vx = dir * clamp(Math.abs(safeX - b.x) * 1.4, 52, 118);
+            b.vy = -110;
+            b.rot = 0;
+            b.vr = 0;
             b.grounded = false;
           } else {
+            b.vx = 0;
+            b.rot = 0;
+            b.vr = 0;
             b.state = "sleep";
           }
         } else if (idleSec >= DROWSY_IDLE_SEC) {
@@ -1380,48 +1524,81 @@ export class HeixiuEngine {
         }
       }
 
-      // 自主蹦跳巡游 & 慢速鼠标跟随（保持在主宠左右侧活动，不长期停在猫身下方）
+      // 自主蹦跳巡游 & 慢速移动鼠标跟随（避让同伴、鼠标静止不扎堆、不长期停在猫身下方）
       if (b.grounded && b.state === "idle" && this.time > b.rubUntil) {
         const underCat = this.petAnchor && !b.perchWinId &&
           Math.abs(b.x - this.petAnchor.x) < (this.petAnchor.bodyHalfW || 64) + r * 0.45;
-        const ptrNearX = this.pointer.active && this.time - this.pointer.movedAt < 2.2 &&
-          Math.abs(this.pointer.y - b.y) < 120 && Math.abs(this.pointer.x - b.homeX) < 165;
+        const ptrMoving = this.pointer.active &&
+          this.time - this.pointer.movedAt < 0.75 &&
+          this.pointer.speed > 10 &&
+          this.pointer.speed < 520;
+        const ptrNearX = ptrMoving &&
+          Math.abs(this.pointer.y - b.y) < 120 &&
+          Math.abs(this.pointer.x - b.homeX) < 165;
+        const stopDist = 60 + (b.id % 3) * 26;
+
         if (underCat) {
-          const safeX = this.computeFlankSlotX(Math.max(0, this.buddies.indexOf(b)), r);
+          const safeX = Number.isFinite(flankSlots?.get(b.id))
+            ? flankSlots.get(b.id)
+            : this.computeFlankSlotX(Math.max(0, this.buddies.indexOf(b)), r);
           const dir = Math.sign(safeX - b.x) || -1;
           b.facing = dir;
-          b.vx = dir * 135;
-          b.vy = -165;
+          b.vx = dir * clamp(Math.abs(safeX - b.x) * 1.35, 65, 118);
+          b.vy = -130;
+          b.rot = 0;
+          b.vr = 0;
           b.grounded = false;
           b.homeX = safeX;
-          b.nextWanderAt = this.time + 1.2;
-        } else if (ptrNearX && Math.abs(this.pointer.x - b.x) > 42 && Math.abs(this.pointer.x - b.x) < 170) {
+          b.nextWanderAt = this.time + 1.8;
+        } else if (ptrNearX && Math.abs(this.pointer.x - b.x) > stopDist && Math.abs(this.pointer.x - b.x) < 170) {
           const dir = Math.sign(this.pointer.x - b.x);
           b.facing = dir;
-          b.vx = dir * 135;
-          b.vy = -175;
+          b.vx = dir * 96;
+          b.vy = -135;
+          b.rot = 0;
+          b.vr = 0;
           b.grounded = false;
-          b.nextWanderAt = this.time + 0.55;
+          b.nextWanderAt = this.time + 0.9;
         } else if (this.time >= b.nextWanderAt) {
-          b.nextWanderAt = this.time + 2.4 + this.rand() * 4.2;
-          const drift = b.homeX - b.x;
-          const dir = Math.abs(drift) > 150 ? Math.sign(drift) : (this.rand() < 0.5 ? -1 : 1);
-          b.facing = dir;
-          b.vx = dir * (95 + this.rand() * 90);
-          b.vy = -(165 + this.rand() * 95);
-          b.grounded = false;
-          b.squishX = 0.88;
-          b.squishY = 1.14;
+          b.nextWanderAt = this.time + 3.4 + this.rand() * 4.8;
+          // 社交间距感知：检查左右是否已经有同伴挤着，优先往开阔方向慢跳
+          let blockedLeft = b.x < r + 48;
+          let blockedRight = b.x > this.width - r - 48;
+          for (const other of this.buddies) {
+            if (other.id === b.id || other.stackedOnId) continue;
+            if (Math.abs(other.y - b.y) > r + 24) continue;
+            const sep = other.x - b.x;
+            const safeGap = r + radiusForTier(other.tier) + 34;
+            if (sep < 0 && -sep < safeGap) blockedLeft = true;
+            if (sep > 0 && sep < safeGap) blockedRight = true;
+          }
+          if (!(blockedLeft && blockedRight)) {
+            const drift = b.homeX - b.x;
+            let dir;
+            if (blockedLeft) dir = 1;
+            else if (blockedRight) dir = -1;
+            else if (Math.abs(drift) > 150) dir = Math.sign(drift);
+            else dir = this.rand() < 0.5 ? -1 : 1;
+            b.facing = dir;
+            b.vx = dir * (62 + this.rand() * 52);
+            b.vy = -(135 + this.rand() * 55);
+            b.rot = 0;
+            b.vr = 0;
+            b.grounded = false;
+            b.squishX = 0.9;
+            b.squishY = 1.1;
+          }
         }
-        // 偶尔自发打喷嚏
-        if (this.buddies.length >= 2 && this.time >= b.sneezeAt) {
-          b.sneezeAt = this.time + 28 + this.rand() * 34;
-          if (this.rand() < 0.45) this.triggerSneeze(b.id);
+        // 仅在用户近期活跃（12 秒内有键鼠活动）时偶尔自发打喷嚏，静置看屏时绝不乱炸飞同伴
+        const userRecentlyActive = this.time - this.lastUserActivityAt < 12;
+        if (userRecentlyActive && this.buddies.length >= 2 && this.time >= b.sneezeAt) {
+          b.sneezeAt = this.time + 38 + this.rand() * 42;
+          if (this.rand() < 0.3) this.triggerSneeze(b.id);
         }
       }
     }
 
-    // 球与球保龄球高速撞击 + 同伴顶醒摔晕的同伴
+    // 球与球物理接触：仅高速甩飞/弹弓/喷嚏才触发保龄球撞翻打转；日常漫步与陪睡一律柔顺分开零打转
     for (let i = 0; i < this.buddies.length; i++) {
       for (let j = i + 1; j < this.buddies.length; j++) {
         const a = this.buddies[i];
@@ -1430,54 +1607,65 @@ export class HeixiuEngine {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy);
-        const minDist = radiusForTier(a.tier) + radiusForTier(b.tier);
-        if (dist > 0.01 && dist < minDist) {
-          const nx = dx / dist;
-          const ny = dy / dist;
+        const minDist = radiusForTier(a.tier) + radiusForTier(b.tier) + 2;
+        if (dist < minDist) {
+          const nx = dist > 0.01 ? dx / dist : (a.id < b.id ? 1 : -1);
+          const ny = dist > 0.01 ? dy / dist : 0;
           const overlap = minDist - dist;
-          a.x -= nx * overlap * 0.5;
-          b.x += nx * overlap * 0.5;
+          const pushA = a.state === "sleep" && b.state !== "sleep" ? 0.2 : 0.5;
+          const pushB = 1 - pushA;
+          a.x = clamp(a.x - nx * overlap * pushA, radiusForTier(a.tier) + 4, this.width - radiusForTier(a.tier) - 4);
+          b.x = clamp(b.x + nx * overlap * pushB, radiusForTier(b.tier) + 4, this.width - radiusForTier(b.tier) - 4);
 
           const relVx = a.vx - b.vx;
           const relVy = a.vy - b.vy;
           const impact = relVx * nx + relVy * ny;
-          if (impact > 180) {
+          const aThrown = this.time < a.thrownUntil;
+          const bThrown = this.time < b.thrownUntil;
+
+          if (aThrown && impact > 240) {
             // 保龄球撞翻！
             const transfer = impact * 0.82;
             a.vx -= nx * transfer * 0.45;
             b.vx += nx * transfer * 0.95;
             b.vy = Math.min(b.vy, -240 - transfer * 0.2);
-            b.vr = nx * 11;
+            b.vr = nx * 10;
             b.grounded = false;
+            b.thrownUntil = this.time + 1.4;
             b.stackedOnId = null;
             this.clearStackChildren(b.id);
             b.state = "dizzy";
-            b.stateUntil = this.time + 3.6;
+            b.stateUntil = this.time + 3.4;
             this.spawnSparkles((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 6, "#fbf5cc");
             this.emit("bowling-hit", { hitter: a.id, target: b.id, impact });
-          } else if (impact < -180) {
+          } else if (bThrown && impact < -240) {
             const transfer = -impact * 0.82;
             b.vx += nx * transfer * 0.45;
             a.vx -= nx * transfer * 0.95;
             a.vy = Math.min(a.vy, -240 - transfer * 0.2);
-            a.vr = -nx * 11;
+            a.vr = -nx * 10;
             a.grounded = false;
+            a.thrownUntil = this.time + 1.4;
             a.stackedOnId = null;
             this.clearStackChildren(a.id);
             a.state = "dizzy";
-            a.stateUntil = this.time + 3.6;
+            a.stateUntil = this.time + 3.4;
             this.spawnSparkles((a.x + b.x) * 0.5, (a.y + b.y) * 0.5, 6, "#fbf5cc");
             this.emit("bowling-hit", { hitter: b.id, target: a.id, impact: -impact });
           } else {
-            // 温和贴贴 / 顶醒摔晕同伴
-            if (a.state === "dizzy" && b.state === "idle") {
+            // 日常温和碰面：消掉相向速度防止挤压弹跳，绝不触发打转
+            if (impact > 0) {
+              a.vx -= nx * impact * 0.5;
+              b.vx += nx * impact * 0.5;
+            }
+            if (a.state === "dizzy" && b.state === "idle" && this.time > a.stateUntil - 2.6) {
               a.state = "idle";
-              a.vy = -120;
-              a.grounded = false;
-            } else if (b.state === "dizzy" && a.state === "idle") {
+              a.rot = 0;
+              a.vr = 0;
+            } else if (b.state === "dizzy" && a.state === "idle" && this.time > b.stateUntil - 2.6) {
               b.state = "idle";
-              b.vy = -120;
-              b.grounded = false;
+              b.rot = 0;
+              b.vr = 0;
             }
           }
         }

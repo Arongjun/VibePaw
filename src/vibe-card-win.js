@@ -22,6 +22,9 @@ const darkMql = window.matchMedia?.("(prefers-color-scheme: dark)");
 let osThemeHint = null;
 let latestCaption = "";
 let currentPosterTheme = "dark";
+let lastAppliedRevision = 0;
+let refreshPollTimer = 0;
+let pendingRefreshTargetRev = 0;
 
 const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
 statusEl.textContent = isMac
@@ -53,8 +56,22 @@ function setStatus(text, kind = "") {
   statusEl.textContent = text;
 }
 
-function applyPayload(p) {
-  if (!p) return;
+function stopRefreshPoll() {
+  if (refreshPollTimer) {
+    window.clearInterval(refreshPollTimer);
+    refreshPollTimer = 0;
+  }
+}
+
+function applyPayload(p, { fromRefresh = false } = {}) {
+  if (!p) return false;
+  const rev = Number(p.revision) || 0;
+  if (rev > 0 && rev < lastAppliedRevision) return false;
+  if (rev > lastAppliedRevision) lastAppliedRevision = rev;
+  if (rev > pendingRefreshTargetRev && pendingRefreshTargetRev > 0) {
+    pendingRefreshTargetRev = 0;
+    stopRefreshPoll();
+  }
   if (p.data_url) imgEl.src = p.data_url;
   if (p.summary) summaryEl.textContent = p.summary;
   if (typeof p.caption === "string") latestCaption = p.caption;
@@ -62,6 +79,48 @@ function applyPayload(p) {
   if (btnAngleTxt) {
     btnAngleTxt.textContent = p.angle_label ? `换句换算 ${p.angle_label}` : "换句换算";
   }
+  if (fromRefresh) {
+    setStatus("已刷新最新战报数据与成果换算！", "ok");
+  }
+  return true;
+}
+
+async function pullLatestPayload({ fromRefresh = false, minRevision = 0 } = {}) {
+  if (!T) return false;
+  try {
+    const p = await invoke("get_vibe_card_payload");
+    if (!p) return false;
+    const rev = Number(p.revision) || 0;
+    if (minRevision > 0 && rev > 0 && rev < minRevision) return false;
+    return applyPayload(p, { fromRefresh });
+  } catch {
+    return false;
+  }
+}
+
+async function triggerLiveRefresh({ posterTheme, nextAngle, statusText }) {
+  const beforeRev = lastAppliedRevision;
+  pendingRefreshTargetRev = beforeRev;
+  setStatus(statusText);
+  stopRefreshPoll();
+  try {
+    await invoke("request_vibe_card_refresh", { posterTheme, nextAngle });
+  } catch (err) {
+    setStatus(String(err || "切换战报失败，请重试"), "err");
+    return;
+  }
+  // Windows WebView2 若偶发事件队列延迟，通过轻量修订号轮询兜底保证实时切换不卡死
+  const startedAt = Date.now();
+  refreshPollTimer = window.setInterval(async () => {
+    if (lastAppliedRevision > beforeRev) {
+      stopRefreshPoll();
+      return;
+    }
+    const ok = await pullLatestPayload({ fromRefresh: true, minRevision: beforeRev + 1 });
+    if (ok || Date.now() - startedAt >= 3200) {
+      stopRefreshPoll();
+    }
+  }, 120);
 }
 
 async function copyImage() {
@@ -119,23 +178,32 @@ btnSave.addEventListener("click", async () => {
   }
 });
 
-btnRefresh.addEventListener("click", async () => {
-  setStatus("正在刷新实时 Token 统计与桌宠快照…");
-  await invoke("request_vibe_card_refresh", { posterTheme: currentPosterTheme, nextAngle: false }).catch(() => {});
+btnRefresh.addEventListener("click", () => {
+  void triggerLiveRefresh({
+    posterTheme: currentPosterTheme,
+    nextAngle: false,
+    statusText: "正在刷新实时 Token 统计与桌宠快照…",
+  });
 });
 
-btnNextAngle?.addEventListener("click", async () => {
-  setStatus("正在切换另一种成果换算视角…");
-  await invoke("request_vibe_card_refresh", { posterTheme: currentPosterTheme, nextAngle: true }).catch(() => {});
+btnNextAngle?.addEventListener("click", () => {
+  void triggerLiveRefresh({
+    posterTheme: currentPosterTheme,
+    nextAngle: true,
+    statusText: "正在切换另一种成果换算视角…",
+  });
 });
 
-themeSegEl?.addEventListener("click", async (e) => {
+themeSegEl?.addEventListener("click", (e) => {
   const btn = e.target.closest("[data-poster-theme]");
   if (!btn) return;
   const nextTheme = btn.dataset.posterTheme === "light" ? "light" : "dark";
   syncPosterThemeSeg(nextTheme);
-  setStatus(`正在切换为「${nextTheme === "light" ? "浅色霜白" : "深色极光"}」海报风格…`);
-  await invoke("request_vibe_card_refresh", { posterTheme: nextTheme, nextAngle: false }).catch(() => {});
+  void triggerLiveRefresh({
+    posterTheme: nextTheme,
+    nextAngle: false,
+    statusText: `正在切换为「${nextTheme === "light" ? "纸感画廊" : "黑曜典藏"}」海报风格…`,
+  });
 });
 
 if (T?.window?.getCurrentWindow) {
@@ -160,6 +228,8 @@ darkMql?.addEventListener?.("change", (e) => {
   applyWindowTheme();
 });
 
+window.addEventListener("beforeunload", stopRefreshPoll);
+
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     T?.window?.getCurrentWindow?.().close?.();
@@ -179,11 +249,16 @@ window.__VIBEPAW_CARD_PREVIEW = {
 };
 
 listen("vibe-card-updated", (e) => {
-  applyPayload(e.payload);
-  setStatus("已刷新最新战报数据与成果换算！", "ok");
+  const p = e?.payload;
+  if (p && typeof p === "object" && p.data_url) {
+    applyPayload(p, { fromRefresh: true });
+    return;
+  }
+  const targetRev = Number(p?.revision) || 0;
+  void pullLatestPayload({ fromRefresh: true, minRevision: targetRev });
 });
 
 applyWindowTheme();
 if (T) {
-  invoke("get_vibe_card_payload").then(applyPayload).catch(() => {});
+  void pullLatestPayload({ fromRefresh: false });
 }

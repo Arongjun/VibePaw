@@ -157,3 +157,19 @@ test("createCloudReminderStore handles presets, pinned head todo, firing timers,
   store.skipOffworkToday();
   assert.equal(computeOffworkRemaining(store.getState().offwork, now).active, false);
 });
+
+test("fresh cloud reminders default on offwork countdown, water, and stand-up habits while preserving explicit opt-out", () => {
+  const fresh = createCloudReminderStore(memoryStorage(), { now: () => 1_700_000_000_000 });
+  const st = fresh.getState();
+  assert.equal(st.enabled, true);
+  assert.equal(st.offwork.enabled, true);
+  assert.equal(st.habits.waterMin, 60);
+  assert.equal(st.habits.standMin, 45);
+
+  fresh.setOffwork({ enabled: false });
+  fresh.setHabits({ waterMin: 0, standMin: 0 });
+  const optedOut = fresh.getState();
+  assert.equal(optedOut.offwork.enabled, false);
+  assert.equal(optedOut.habits.waterMin, 0);
+  assert.equal(optedOut.habits.standMin, 0);
+});

@@ -23,12 +23,17 @@ test("companion config clamps count to 3..12 and normalizes mode/style", () => {
   assert.equal(high.enabled, true);
   assert.equal(high.count, 12);
   assert.equal(high.mode, "always");
-  assert.equal(high.style, "heixiu");
+  assert.equal(high.style, "auto");
 
-  const low = clampCompanionConfig({ count: 1, mode: "idle", style: "auto" });
+  const low = clampCompanionConfig({ enabled: false, count: 1, mode: "idle", style: "heixiu" });
+  assert.equal(low.enabled, false);
   assert.equal(low.count, 3);
   assert.equal(low.mode, "idle");
-  assert.equal(low.style, "auto");
+  assert.equal(low.style, "heixiu");
+
+  const def = clampCompanionConfig();
+  assert.equal(def.enabled, true);
+  assert.equal(def.style, "auto");
 });
 
 test("all 8 built-in skins have distinct buddy themes in auto style and classic heixiu in heixiu style", () => {
@@ -256,4 +261,84 @@ test("universal stage FX drives 360° swim entrance, wake stretch, rope drag pen
   assert.ok(fx.getOverlayState().chargeRing?.ready, "charge ring turns ready at full squish");
   const pop = fx.handUp();
   assert.equal(pop.popped, true);
+});
+
+test("stationary mouse & edge sleepCircle settle calmly without crowding, bowling loops, or spinning", () => {
+  const mkRand = (seed) => {
+    let s = seed >>> 0;
+    return () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 0x100000000;
+    };
+  };
+
+  // 1. 120s stationary desktop: zero spontaneous bowling hits, zero dizzy spins, spacious spacing
+  let idleHits = 0;
+  const idleEng = new HeixiuEngine({
+    width: 1440,
+    height: 900,
+    rand: mkRand(1),
+    onEvent: (t) => { if (t === "bowling-hit") idleHits += 1; },
+  });
+  idleEng.setPetAnchor({ x: 1140, y: 500, w: 280, h: 360, sleeping: false });
+  idleEng.setConfig({ enabled: true, count: 6, mode: "always" });
+  let maxRot = 0;
+  for (let i = 0; i < 6000; i++) {
+    idleEng.step(0.02);
+    for (const b of idleEng.buddies) {
+      assert.notEqual(b.state, "dizzy", "idle buddies must never spontaneously knock each other dizzy");
+      if (Math.abs(b.rot) > maxRot) maxRot = Math.abs(b.rot);
+    }
+  }
+  assert.equal(idleHits, 0);
+  assert.ok(maxRot < 0.15, `expected zero idle spin, got maxRot=${maxRot}`);
+
+  // 2. Left-edge sleepCircle with all 6 buddies jammed in corner: settles peacefully with zero spin/overlap
+  let sleepHits = 0;
+  const sleepEng = new HeixiuEngine({
+    width: 1280,
+    height: 720,
+    rand: mkRand(9),
+    onEvent: (t) => { if (t === "bowling-hit") sleepHits += 1; },
+  });
+  sleepEng.setPetAnchor({ x: 20, y: 360, w: 280, h: 360, sleeping: true });
+  sleepEng.setConfig({ enabled: true, count: 6, mode: "always" });
+  sleepEng.buddies.forEach((b, i) => {
+    b.x = 60 + i * 15;
+    b.y = sleepEng.floorY - radiusForTier(1);
+    b.grounded = true;
+  });
+  let airAfterSettle = 0;
+  let maxSleepRot = 0;
+  for (let i = 0; i < 900; i++) {
+    sleepEng.step(0.02);
+    for (const b of sleepEng.buddies) {
+      if (i > 350 && !b.grounded) airAfterSettle += 1;
+      if (Math.abs(b.rot) > maxSleepRot) maxSleepRot = Math.abs(b.rot);
+    }
+  }
+  assert.equal(sleepHits, 0);
+  assert.equal(airAfterSettle, 0, "sleeping buddies must stay peacefully grounded once settled");
+  assert.ok(maxSleepRot < 0.1, `expected zero spin during sleep settle, got ${maxSleepRot}`);
+  assert.ok(sleepEng.buddies.every((b) => b.state === "sleep"));
+  const xs = sleepEng.buddies.map((b) => b.x).sort((a, b) => a - b);
+  for (let i = 1; i < xs.length; i++) {
+    assert.ok(xs[i] - xs[i - 1] >= radiusForTier(1) * 2 - 1, `sleeping buddies must not overlap (${xs[i - 1]} vs ${xs[i]})`);
+  }
+
+  // 3. Explicit slingshot throw STILL triggers real bowling knockdown!
+  let realHits = 0;
+  const bowlEng = new HeixiuEngine({
+    width: 1280,
+    height: 800,
+    rand: mkRand(3),
+    onEvent: (t) => { if (t === "bowling-hit") realHits += 1; },
+  });
+  bowlEng.setConfig({ enabled: true, count: 6, mode: "always" });
+  bowlEng.arrangeBowling();
+  const striker = bowlEng.buddies[0];
+  bowlEng.startSlingshot(striker.id, striker.x - 160, striker.y + 18);
+  bowlEng.releaseSlingshot(striker.x - 160, striker.y + 18);
+  for (let i = 0; i < 120; i++) bowlEng.step(0.016);
+  assert.ok(realHits >= 1, "explicit slingshot into bowling pins must still trigger bowling-hit");
 });

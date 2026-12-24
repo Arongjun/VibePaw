@@ -191,8 +191,8 @@ function drawTierAndSweat(ctx, W, topY, tier, sweat, theme) {
 function drawOrangeMonster(ctx, R, state, theme) {
   const { gazeX, gazeY, sleeping, hasRider, happy, blinking, dizzy, grumpy, drowsy, calling, tier, sweat, time } = state;
   const low = sleeping ? 1 : hasRider ? 0.55 : 0;
-  const rx = R * (1.03 + 0.1 * low);
-  const ry = R * (0.86 * (1 - 0.18 * low));
+  const rx = R * (1.03 + 0.04 * low);
+  const ry = R * (0.86 * (1 - 0.07 * low));
   const cy = -ry;
   const topY = cy - ry;
   const inkW = Math.max(1.8, R * 0.082);
@@ -384,8 +384,8 @@ function drawOrangeMonster(ctx, R, state, theme) {
 function drawNaidou(ctx, R, state, theme) {
   const { gazeX, gazeY, sleeping, hasRider, happy, blinking, dizzy, grumpy, drowsy, calling, tier, sweat, time } = state;
   const low = sleeping ? 1 : hasRider ? 0.5 : 0;
-  const rx = R * (1.0 + 0.12 * low);
-  const ry = R * (0.94 * (1 - 0.2 * low));
+  const rx = R * (1.0 + 0.04 * low);
+  const ry = R * (0.94 * (1 - 0.07 * low));
   const cy = -ry;
   const topY = cy - ry;
   const inkW = Math.max(1.6, R * 0.072);
@@ -534,8 +534,8 @@ export function drawHeixiuFace(ctx, footX, footY, radius, opts = {}) {
   }
 
   const low = sleeping ? 1 : hasRider ? 0.55 : 0;
-  const H = R * 1.52 * (1 - 0.2 * low);
-  const W = R * (1 + 0.12 * low);
+  const H = R * 1.52 * (1 - 0.08 * low);
+  const W = R * (1 + 0.04 * low);
   const inkW = Math.max(1.8, R * 0.082);
   const yaw = Math.asin(clamp(gazeX * 0.78, -0.92, 0.92));
   const cosY = Math.cos(yaw);

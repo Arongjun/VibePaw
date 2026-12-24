@@ -2,6 +2,32 @@
 
 All notable changes to **VibePaw** are documented in this file.
 
+## [2.1.5] - 2026-12-24
+
+### 中文
+
+- **修复 Windows 端「今日战报」切换风格/换算/刷新时窗口消失无法实时切换的问题**：
+  - 修正兄弟窗口 Z 序梯队（`settings-center < main < vibe-card < pet-menu < pet-fan`）并仅抬升可见窗口，彻底解决 Windows 上刷新战报时设置中心被置顶反盖战报窗的问题；
+  - 战报窗内实时切换海报风格（黑曜典藏 / 纸感画廊）、换句换算与刷新不再重设 DWM 无边框属性、不强制居中、不重排 Z 序，改用轻量定向修订号通知 + `get_vibe_card_payload` 拉取与兜底轮询，且临时 PNG 原子写盘避免剪贴板占用报错。
+- **修复桌面小跟班在鼠标静止时变瘪、挤成一团与无休止撞晕打转的问题**：
+  - 将「保龄球撞晕旋转」严格限定为玩家主动拎起甩飞、弹弓蓄力发射或喷嚏冲击，普通散步/陪睡永不再相互撞飞转圈；
+  - 陪睡围圈升级为保序防重叠分槽排布并柔化入睡扁度（移除重复压扁缩放），静止后各小跟班圆润饱满、舒展安睡；空闲超过 12s 暂停自动打喷嚏。
+- **开箱体验与默认开关优化**：
+  - 新装默认开启 **满屏桌面小跟班（跟随当前角色自动变身）**、**窗口种草（若老用户已开冬日飘雪则启动自动礼让）**、**机械键盘音包（温润木轴）** 与 **头顶云朵下班/喝水/起身提醒**（已保存关闭状态的老用户保持原有偏好）；
+  - 加固 **AI 对话提醒** 的设置中心开关同步、启动唤醒重试与损坏配置自愈，托盘项更名为「AI 进度提醒」防误点关闭，并修复设置中心「暖心陪伴模式」分段选项值不匹配问题；
+  - 移除会干扰工作的「AI 完工自动放 6 发图标礼炮」自动触发项（保留手动按需燃放烟花秀与安静的窗台自动浇花）。
+
+### English
+
+- **Fix Windows Vibe Card Window Disappearing / Failing to Live-Switch:**
+  - Orders sibling window raising bottom-up (`settings-center < main < vibe-card < pet-menu < pet-fan`) and skips hidden windows so refreshing the report card never lets Settings Center jump above `vibe-card` on Windows.
+  - Performs in-window theme/angle/refresh updates in place without re-applying frameless DWM attributes, recentering, or shuffling Z-order; switches from global large base64 event broadcast to a targeted revision signal + IPC pull with polling fallback, and writes temporary PNGs atomically to avoid Windows file-lock errors.
+- **Calm Stationary-Mouse Companion Balls (No Flattening, Crowding, or Endless Spinning):**
+  - Gates bowling knockdowns and dizzy spins strictly behind active user flings, slingshots, or explicit sneezes; adds order-preserving non-overlapping sleep flank slots, removes duplicate sleep squash, softens sleep deformation, and disables auto-sneeze while idle.
+- **Out-of-the-Box Defaults & AI Reminder Polish:**
+  - Enables Companion Balls (`style: "auto"`), Window Gardener (yielding on startup if Winter Snow is already enabled), Mechanical Keyboard SFX, and gentle Cloud Reminders (offwork / water / stand-up) by default for fresh installs while preserving existing user opt-outs.
+  - Hardens AI monitor startup sync with retry & corrupt-pref recovery, fixes the Settings Center AI switch initial default and `encourage` mode option values, clarifies the tray menu label, and removes the intrusive AI-completion auto-fireworks salvo option (retaining manual fireworks and quiet auto-watering).
+
 ## [2.1.4] - 2026-12-22
 
 ### 中文

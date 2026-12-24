@@ -82,7 +82,7 @@ pub struct GardenConfig {
 impl Default for GardenConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             cat_scale: 1.15,
             lawn_density: 0.55,
             plant_scale: 1.15,
@@ -222,6 +222,13 @@ impl GardenState {
             .lock()
             .map(|g| g.config.enabled)
             .unwrap_or(false)
+    }
+
+    /// 若用户已开启冬日飘雪，启动时窗口种草在内存中自动退让，避免两个窗沿装饰层冲突。
+    pub(crate) fn disable_for_snow_conflict(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.config.enabled = false;
+        }
     }
 
     fn send_msg(&self, msg: Value) {
@@ -1080,12 +1087,12 @@ mod tests {
     #[test]
     fn garden_config_defaults_and_clamping() {
         let mut cfg = GardenConfig::default();
-        assert!(!cfg.enabled);
+        assert!(cfg.enabled);
         assert!(cfg.auto_water_work);
         assert!(!cfg.santa_outfit);
 
         cfg.apply_patch(GardenConfigPatch {
-            enabled: Some(true),
+            enabled: Some(false),
             cat_scale: Some(9.9),
             lawn_density: Some(-2.0),
             plant_scale: Some(f64::NAN),
@@ -1106,7 +1113,7 @@ mod tests {
                 },
             ]),
         });
-        assert!(cfg.enabled);
+        assert!(!cfg.enabled);
         assert!((cfg.cat_scale - 2.10).abs() < 1e-9);
         assert!((cfg.lawn_density - 0.0).abs() < 1e-9);
         assert!((cfg.plant_scale - 1.15).abs() < 1e-9);

@@ -66,9 +66,10 @@ export function drawBuddy(ctx, buddy, theme, t, hasRider = false) {
   const R = radiusForTier(buddy.tier) * 1.12;
   const isSleep = buddy.state === "sleep";
   const isRub = t < buddy.rubUntil;
-  const breath = Math.sin(t * (isSleep ? 2.0 : 3.2) + buddy.id * 1.3);
-  const sx = buddy.squishX * (isSleep ? 1.05 : 1) * (1 + breath * 0.02);
-  const sy = buddy.squishY * (isSleep ? 0.88 : hasRider ? 0.9 : 1) * (1 - breath * 0.024);
+  const breath = Math.sin(t * (isSleep ? 1.8 : 3.0) + buddy.id * 1.3);
+  // 睡眠圆润度统一交给 heixiu-face.js 单点柔和控制，避免双重压扁成薄饼
+  const sx = buddy.squishX * (1 + breath * 0.018);
+  const sy = buddy.squishY * (hasRider ? 0.92 : 1) * (1 - breath * 0.02);
   const footY = buddy.y + radiusForTier(buddy.tier);
 
   drawHeixiuFace(ctx, buddy.x, footY, R, {

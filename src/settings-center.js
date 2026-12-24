@@ -469,7 +469,7 @@ function renderSidebar() {
   pageIconEl.src = `assets/ui/menu/${cur.icon}`;
   pageTitleEl.textContent = cur.label;
   pageDescEl.textContent = cur.desc;
-  brandVerEl.textContent = `v${state.appVersion || "2.1.4"} · ${state.skinName || "小黑 2D"}`;
+  brandVerEl.textContent = `v${state.appVersion || "2.1.5"} · ${state.skinName || "小黑 2D"}`;
   if (aboutBadgeEl) aboutBadgeEl.hidden = !state.updateInfo?.available;
 }
 
@@ -1707,6 +1707,7 @@ function renderToolsTab() {
 
 function buildAiMonitorCard() {
   const toggles = state.toggles || {};
+  const aiOn = toggles.ai !== false;
   const enc = state.encourage || { mode: "gentle", breakReminder: true };
   const aiTools = Array.isArray(state.aiTools) ? state.aiTools : [];
 
@@ -1714,9 +1715,9 @@ function buildAiMonitorCard() {
     icon: "🤖",
     title: "AI 编程陪伴与桌面数据小组件",
     sub: "实时监控 Claude Code / Codex / Cursor / Antigravity 等 12 款 AI 工具进度，并在完成时欢呼提醒",
-    right: makeSwitch(!!toggles.ai, () => {
-      state = { ...state, toggles: { ...toggles, ai: !toggles.ai } };
-      dispatchAction({ act: "ai" });
+    right: makeSwitch(aiOn, (next) => {
+      state = { ...state, toggles: { ...toggles, ai: next } };
+      dispatchAction({ act: "ai", enabled: next });
       renderContent();
     }),
     body: [
@@ -1779,8 +1780,8 @@ function buildAiMonitorCard() {
         makeSeg(
           [
             { value: "gentle", label: "轻柔陪伴" },
-            { value: "status-only", label: "仅看进度" },
-            { value: "silent", label: "安静静音" },
+            { value: "ai_only", label: "仅看进度" },
+            { value: "off", label: "安静静音" },
           ],
           enc.mode || "gentle",
           (mode) => {
@@ -3117,7 +3118,6 @@ function renderDecorTab() {
     volume: 0.68,
     dimmer: 0.28,
     durationSec: 22,
-    autoCelebrateAi: false,
     blessingText: "",
     ...(fwState.config || {}),
   };
@@ -3617,17 +3617,6 @@ function renderDecorTab() {
           }),
           el("span", { class: "sc-slider-edge", text: "75%" }),
         ]),
-        el("div", { class: "sc-row" }, [
-          el("div", { class: "sc-row-info" }, [
-            el("div", { class: "sc-row-label", text: "🤖 AI 完工自动放 6 发图标礼炮" }),
-            el("div", { class: "sc-row-desc", text: "默认关闭；开启后每当 AI 编程助手完成一轮任务，自动点燃一场迷你图标礼炮庆祝" }),
-          ]),
-          makeSwitch(
-            !!fwCfg.autoCelebrateAi,
-            (next) => patchFireworks({ autoCelebrateAi: next }, true),
-            "AI 完工自动放图标礼炮",
-          ),
-        ]),
         el("div", { class: "sc-row", style: { gap: "10px", "flex-wrap": "wrap" } }, [
           el("div", { class: "sc-row-info", style: { flex: "0 0 auto" } }, [
             el("div", { class: "sc-row-label", text: "✨ 夜空祝福语" }),
@@ -3930,7 +3919,7 @@ function renderSystemTab() {
 
   const aboutCard = makeCard({
     icon: "💚",
-    title: `关于 VibePaw v${state.appVersion || "2.1.4"}`,
+    title: `关于 VibePaw v${state.appVersion || "2.1.5"}`,
     sub: "你的桌面 2D & 3D 键盘宠伙伴 · 开源协议 GPL-3.0-only",
     body: [
       el("div", { style: { display: "flex", gap: "10px", "flex-wrap": "wrap", "align-items": "center" } }, [
@@ -4101,7 +4090,6 @@ document.getElementById("sc-reset-page")?.addEventListener("click", () => {
           volume: 0.68,
           dimmer: 0.28,
           durationSec: 22,
-          autoCelebrateAi: false,
           blessingText: "",
         },
       });

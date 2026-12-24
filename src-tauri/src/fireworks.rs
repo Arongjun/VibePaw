@@ -43,7 +43,6 @@ pub struct FireworksConfig {
     pub volume: f64,           // 0.0..=1.0
     pub dimmer: f64,           // 0.0..=0.75
     pub duration_sec: u32,     // 0 (continuous until Esc/Stop) or 8..=60
-    pub auto_celebrate_ai: bool,
     pub blessing_text: String, // optional glowing sky blessing
 }
 
@@ -54,7 +53,6 @@ impl Default for FireworksConfig {
             volume: 0.68,
             dimmer: 0.28,
             duration_sec: 22,
-            auto_celebrate_ai: false,
             blessing_text: String::new(),
         }
     }
@@ -108,9 +106,6 @@ impl FireworksConfig {
         if let Some(duration_sec) = patch.duration_sec {
             self.duration_sec = duration_sec;
         }
-        if let Some(auto_celebrate_ai) = patch.auto_celebrate_ai {
-            self.auto_celebrate_ai = auto_celebrate_ai;
-        }
         if let Some(blessing_text) = patch.blessing_text {
             self.blessing_text = blessing_text;
         }
@@ -125,7 +120,6 @@ pub struct FireworksConfigPatch {
     pub volume: Option<f64>,
     pub dimmer: Option<f64>,
     pub duration_sec: Option<u32>,
-    pub auto_celebrate_ai: Option<bool>,
     pub blessing_text: Option<String>,
 }
 
@@ -1247,21 +1241,18 @@ mod tests {
     fn fireworks_config_clamps_and_roundtrips_without_symlinks() {
         let mut cfg = FireworksConfig::default();
         assert_eq!(cfg.layer, "topmost");
-        assert!(!cfg.auto_celebrate_ai);
 
         cfg.apply_patch(FireworksConfigPatch {
             layer: Some("desktop".into()),
             volume: Some(9.5),
             dimmer: Some(0.99),
             duration_sec: Some(999),
-            auto_celebrate_ai: Some(true),
             blessing_text: Some("  \nBug 清零 · 顺利上线\t ".into()),
         });
         assert_eq!(cfg.layer, "desktop");
         assert!((cfg.volume - 1.0).abs() < 1e-9);
         assert!((cfg.dimmer - 0.75).abs() < 1e-9);
         assert_eq!(cfg.duration_sec, 60);
-        assert!(cfg.auto_celebrate_ai);
         assert_eq!(cfg.blessing_text, "Bug 清零 · 顺利上线");
 
         let dir = tempfile::tempdir().expect("tempdir");

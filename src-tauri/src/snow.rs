@@ -2615,6 +2615,12 @@ pub(crate) fn restore_on_startup(app: &AppHandle) -> Result<(), String> {
     })
 }
 
+pub(crate) fn is_snow_enabled(app: &AppHandle) -> bool {
+    app.try_state::<Arc<SnowState>>()
+        .map(|state| lock(&state).config.enabled)
+        .unwrap_or(false)
+}
+
 /// 当用户在设置中心或托盘切换全局「看剧与全屏免打扰」时，同步冬日飘雪避让策略并立即生效。
 pub(crate) fn apply_global_avoid_fullscreen(app: &AppHandle, avoid_fullscreen: bool) {
     let Some(state) = app.try_state::<Arc<SnowState>>() else {

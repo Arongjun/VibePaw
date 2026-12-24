@@ -24,7 +24,6 @@ export const DEFAULT_FIREWORKS_CONFIG = Object.freeze({
   volume: 0.68,
   dimmer: 0.28,
   durationSec: 22,
-  autoCelebrateAi: false,
   blessingText: "",
 });
 
@@ -63,7 +62,6 @@ export function normalizeFireworksConfig(raw = {}) {
     volume: Math.round(clamp(Number(c.volume ?? DEFAULT_FIREWORKS_CONFIG.volume), 0, 1) * 100) / 100,
     dimmer: Math.round(clamp(Number(c.dimmer ?? DEFAULT_FIREWORKS_CONFIG.dimmer), 0, 0.75) * 100) / 100,
     durationSec,
-    autoCelebrateAi: Boolean(c.autoCelebrateAi),
     blessingText: blessing,
   };
 }
@@ -175,7 +173,7 @@ export class IconFireworksEngine {
     const activeBlessing = String(blessing || this.config.blessingText || "").trim().slice(0, 40);
 
     if (cleanMode === "salvo") {
-      // 优雅 6 发扇形小礼炮：适合 AI 完工庆祝或快速体验
+      // 优雅 6 发扇形小礼炮：适合手动快速体验或轻度庆祝
       const count = 6;
       for (let i = 0; i < count; i++) {
         const u = 0.18 + (0.64 * i) / (count - 1);
